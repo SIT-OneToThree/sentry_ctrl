@@ -45,7 +45,10 @@
 #define YAW_SPEED_PID_KI        20.0f
 #define YAW_SPEED_PID_KD        600.0f
 #define YAW_SPEED_PID_MAX_OUT   30000.0f
-#define YAW_SPEED_PID_MAX_IOUT  5000.0f
+/* GM6020 voltage mode: spinning at 8 rad/s needs ~7.2k counts of back-EMF
+ * compensation; the old 5000 integral clamp forced an ~8.8 deg steady
+ * offset into the outer angle loop. Keep margin above the 8 rad/s need. */
+#define YAW_SPEED_PID_MAX_IOUT  12000.0f
 
 //pitch gyro angle close-loop PID params, max out and max iout
 //pitch ???? ?????????????? PID??????? PID???????????????
