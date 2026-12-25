@@ -21,6 +21,7 @@
 #define ROBOT_COMM_ROBOT_INFO_ID        0x03U
 #define ROBOT_COMM_JOINT_STATE_ID       0x0CU
 #define ROBOT_COMM_ROBOT_MOTION_ID      0x08U
+#define ROBOT_COMM_DEBUG_ID             0x01U   /* driver debug packet ID (host receives) */
 
 #define ROBOT_COMM_CMD_PACKET_SIZE      49U
 #define ROBOT_COMM_CMD_DATA_SIZE        43U
@@ -33,6 +34,10 @@
 #define ROBOT_COMM_ASCII_COMMAND_INPUT  0U
 #define ROBOT_COMM_GIMBAL_STATE_TELEMETRY 0U
 #define ROBOT_COMM_GIMBAL_STATE_TELEMETRY_MS 10U
+#define ROBOT_COMM_WHEEL_DEBUG_TELEMETRY 1U
+#define ROBOT_COMM_WHEEL_DEBUG_MS         50U
+#define ROBOT_COMM_DEBUG_PACKAGE_NUM      10U
+#define ROBOT_COMM_DEBUG_PACKAGE_NAME_LEN 10U
 #define ROBOT_COMM_TEXT_BUFFER_SIZE     320U
 #define ROBOT_COMM_RAD_TO_DEG           57.2957795f
 #define ROBOT_COMM_ASCII_COMMAND_BUFFER_SIZE 192U
@@ -111,6 +116,21 @@ typedef struct
 
 typedef struct
 {
+    char name[ROBOT_COMM_DEBUG_PACKAGE_NAME_LEN];
+    uint8_t type;
+    float data;
+} robot_comm_debug_package_t;
+
+typedef struct
+{
+    robot_comm_header_t header;
+    uint32_t timestamp;
+    robot_comm_debug_package_t packages[ROBOT_COMM_DEBUG_PACKAGE_NUM];
+    uint16_t checksum;
+} robot_comm_debug_packet_t;
+
+typedef struct
+{
     robot_comm_header_t header;
     uint32_t timestamp;
     struct
@@ -168,6 +188,7 @@ ROBOT_COMM_STATIC_ASSERT(robot_comm_imu_size_check, sizeof(robot_comm_imu_packet
 ROBOT_COMM_STATIC_ASSERT(robot_comm_info_size_check, sizeof(robot_comm_robot_info_packet_t) == 13U);
 ROBOT_COMM_STATIC_ASSERT(robot_comm_motion_size_check, sizeof(robot_comm_motion_packet_t) == 22U);
 ROBOT_COMM_STATIC_ASSERT(robot_comm_joint_size_check, sizeof(robot_comm_joint_packet_t) == 26U);
+ROBOT_COMM_STATIC_ASSERT(robot_comm_debug_size_check, sizeof(robot_comm_debug_packet_t) == 160U);
 ROBOT_COMM_STATIC_ASSERT(robot_comm_cmd_size_check, sizeof(robot_comm_robot_cmd_packet_t) == 49U);
 ROBOT_COMM_STATIC_ASSERT(robot_comm_gimbal_state_size_check, sizeof(robot_comm_gimbal_state_packet_t) == 43U);
 
@@ -197,6 +218,10 @@ static robot_comm_imu_packet_t imu_packet __ALIGNED(4);
 static robot_comm_robot_info_packet_t robot_info_packet __ALIGNED(4);
 static robot_comm_motion_packet_t motion_packet __ALIGNED(4);
 static robot_comm_joint_packet_t joint_packet __ALIGNED(4);
+#if ROBOT_COMM_WHEEL_DEBUG_TELEMETRY
+static robot_comm_debug_packet_t debug_packet __ALIGNED(4);
+static uint32_t last_wheel_debug_tick;
+#endif
 #if ROBOT_COMM_GIMBAL_STATE_TELEMETRY
 static robot_comm_gimbal_state_packet_t gimbal_state_packet __ALIGNED(4);
 #endif
@@ -234,6 +259,9 @@ static void send_imu(void);
 static void send_robot_info(void);
 static void send_motion(void);
 static void send_joint_state(void);
+#if ROBOT_COMM_WHEEL_DEBUG_TELEMETRY
+static void send_wheel_debug(void);
+#endif
 #endif
 #if ROBOT_COMM_GIMBAL_STATE_TELEMETRY
 static void send_gimbal_state(void);
@@ -278,6 +306,19 @@ void robot_comm_init(void)
     memset(&robot_info_packet, 0, sizeof(robot_info_packet));
     memset(&motion_packet, 0, sizeof(motion_packet));
     memset(&joint_packet, 0, sizeof(joint_packet));
+#if ROBOT_COMM_WHEEL_DEBUG_TELEMETRY
+    memset(&debug_packet, 0, sizeof(debug_packet));
+    memcpy(debug_packet.packages[0].name, "wh0_rpm", 7U);
+    memcpy(debug_packet.packages[1].name, "wh1_rpm", 7U);
+    memcpy(debug_packet.packages[2].name, "wh2_rpm", 7U);
+    memcpy(debug_packet.packages[3].name, "wh3_rpm", 7U);
+    memcpy(debug_packet.packages[4].name, "wh0_cur", 7U);
+    memcpy(debug_packet.packages[5].name, "wh1_cur", 7U);
+    memcpy(debug_packet.packages[6].name, "wh2_cur", 7U);
+    memcpy(debug_packet.packages[7].name, "wh3_cur", 7U);
+    prepare_header(&debug_packet.header, ROBOT_COMM_DEBUG_ID, sizeof(debug_packet));
+    last_wheel_debug_tick = HAL_GetTick();
+#endif
 #if ROBOT_COMM_GIMBAL_STATE_TELEMETRY
     memset(&gimbal_state_packet, 0, sizeof(gimbal_state_packet));
     gimbal_state_packet.head[0] = 'S';
@@ -372,6 +413,13 @@ void robot_comm_update(void)
         }
         telemetry_index = (uint8_t)((telemetry_index + 1U) & 0x03U);
     }
+#if ROBOT_COMM_WHEEL_DEBUG_TELEMETRY
+    if ((uint32_t)(now - last_wheel_debug_tick) >= ROBOT_COMM_WHEEL_DEBUG_MS)
+    {
+        last_wheel_debug_tick = now;
+        send_wheel_debug();
+    }
+#endif
 #endif
 }
 
@@ -986,6 +1034,25 @@ static void send_joint_state(void)
     joint_packet.data.yaw_set = yaw->relative_angle_set;
     send_packet(&joint_packet, sizeof(joint_packet));
 }
+
+#if ROBOT_COMM_WHEEL_DEBUG_TELEMETRY
+static void send_wheel_debug(void)
+{
+    uint8_t i;
+
+    for (i = 0U; i < 4U; i++)
+    {
+        const motor_measure_t *motor = get_chassis_motor_measure_point(i);
+        if (motor != NULL)
+        {
+            debug_packet.packages[i].data = (float)motor->speed_rpm;
+            debug_packet.packages[4U + i].data = (float)motor->given_current;
+        }
+    }
+    debug_packet.timestamp = HAL_GetTick();
+    send_packet(&debug_packet, sizeof(debug_packet));
+}
+#endif
 #endif
 
 #if ROBOT_COMM_GIMBAL_STATE_TELEMETRY

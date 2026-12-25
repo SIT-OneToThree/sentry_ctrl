@@ -73,9 +73,13 @@ CRC8 初始值为 `0xFF`，CRC16 初始值为 `0xFFFF`，算法与
 | `0x03` | 机器人机构类型与在线状态 | 13 | 20 ms |
 | `0x08` | 底盘实测 `vx/vy/wz` | 22 | 20 ms |
 | `0x0C` | 云台 `pitch/yaw` 关节角 | 18 | 20 ms |
+| `0x01` | 诊断调试包（四轮转速/电流，可选） | 160 | 50 ms |
 
-四类包按 `0x02 -> 0x03 -> 0x08 -> 0x0C` 循环，每 5 ms 发送一个，
-因此每类包的周期为 20 ms。对应 ROS 话题为：
+四类常规包按 `0x02 -> 0x03 -> 0x08 -> 0x0C` 循环，每 5 ms 发送一个，
+因此每类包的周期为 20 ms。`0x01` 诊断包独立每 50 ms 发送一次，仅在
+`ROBOT_COMM_WHEEL_DEBUG_TELEMETRY` 为 1 时开启。驱动需以 `debug:=true`
+启动，诊断包会发布到 `/serial/debug/wh0_rpm` ... `/serial/debug/wh3_cur`
+（四轮编码器 `speed_rpm` 与 `given_current`）。对应常规 ROS 话题为：
 
 ```text
 /serial/imu
