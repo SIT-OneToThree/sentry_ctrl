@@ -37,9 +37,17 @@ extern bool_t robot_comm_is_control_active(void);
 extern bool_t robot_comm_is_usb_online(void);
 
 /* Upper-computer mode request from the 0x01 tracking byte.
- * 0 = none, 2 = chassis auto spin and gimbal holds its current world angle. */
-#define ROBOT_COMM_MODE_REQUEST_NONE        0U
-#define ROBOT_COMM_MODE_REQUEST_AUTO_SPIN   2U
+ * 0 = none,
+ * 2 = chassis auto spin at 3 rad/s,
+ * 4 = chassis auto spin at 8 rad/s (gimbal holds its current world angle). */
+#define ROBOT_COMM_MODE_REQUEST_NONE            0U
+#define ROBOT_COMM_MODE_REQUEST_AUTO_SPIN       2U
+#define ROBOT_COMM_MODE_REQUEST_AUTO_SPIN_HIGH  4U
+static inline uint8_t robot_comm_mode_request_is_auto_spin(uint8_t mode)
+{
+    return (uint8_t)(mode == ROBOT_COMM_MODE_REQUEST_AUTO_SPIN ||
+                     mode == ROBOT_COMM_MODE_REQUEST_AUTO_SPIN_HIGH);
+}
 extern uint8_t robot_comm_get_mode_request(void);
 
 #endif

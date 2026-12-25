@@ -429,7 +429,7 @@ void gimbal_task(void const *pvParameters)
          * 0x01 帧的云台字段默认/0 也是有效目标，不能让它把云台复位到 0°；
          * 仅在 JETSON 接管条件成立且非校准/非遥控强制优先时生效。 */
         auto_spin_hold_active = (uint8_t)(
-            robot_comm_get_mode_request() == ROBOT_COMM_MODE_REQUEST_AUTO_SPIN &&
+            robot_comm_mode_request_is_auto_spin(robot_comm_get_mode_request()) &&
             toe_is_lost(DBUS_TOE) &&
             robot_comm_is_control_active() &&
             !gimbal_cmd_to_chassis_stop_allow_jetson() &&

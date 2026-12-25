@@ -287,10 +287,10 @@ void chassis_behaviour_mode_set(chassis_move_t *chassis_move_mode)
 
     if (chassis_jetson_takeover_active())
     {
-        /* 上位机 tracking==2: 直接进入与遥控器中位拨杆相同的经典小陀螺模式；
+        /* 上位机 tracking==2/4: 直接进入小陀螺模式（3 / 8 rad/s）；
          * 该模式下的 vx/vy 由 chassis_auto_spin_control 从 USB 指令获取。 */
         chassis_behaviour_mode =
-            (robot_comm_get_mode_request() == ROBOT_COMM_MODE_REQUEST_AUTO_SPIN) ?
+            robot_comm_mode_request_is_auto_spin(robot_comm_get_mode_request()) ?
             CHASSIS_AUTO_SPIN : CHASSIS_JETSON;
         chassis_move_mode->chassis_mode = CHASSIS_VECTOR_NO_FOLLOW_YAW;
         return;
@@ -785,8 +785,12 @@ static void chassis_auto_spin_control(fp32 *vx_set, fp32 *vy_set, fp32 *wz_set, 
 
     // 自动旋转速度目标值
     #define AUTO_SPIN_SPEED_TARGET 5.0f
-    // 上位机导航请求小陀螺时的目标转速（恒定 3 rad/s；遥控小陀螺仍为 5 rad/s）
-    #define JETSON_AUTO_SPIN_SPEED_TARGET 3.0f
+    // 上位机导航请求小陀螺：mode 2 = 3 rad/s，mode 4 = 8 rad/s；遥控小陀螺仍为 5 rad/s
+    #define JETSON_AUTO_SPIN_SPEED_NORMAL 3.0f
+    #define JETSON_AUTO_SPIN_SPEED_HIGH   8.0f
+    // 上位机运行中 3 <-> 8 rad/s 平滑过渡斜率
+    #define JETSON_SPIN_ACCEL_RATE 4.0f
+    #define JETSON_SPIN_DECEL_RATE 6.0f
     // 软启动时间（毫秒），可根据实际情况调整
     #define AUTO_SPIN_SOFT_START_TIME_MS 1200
     // 幂次，值越大曲线越陡（开始越慢，后面越快）
@@ -807,13 +811,20 @@ static void chassis_auto_spin_control(fp32 *vx_set, fp32 *vy_set, fp32 *wz_set, 
     static uint8_t spin_rate_loop_valid = 0;
     static uint32_t spin_rate_loop_tick = 0;
     static fp32 spin_rate_integral = 0.0f;
+    static fp32 jetson_spin_speed_cmd = 0.0f;
+    static uint32_t jetson_spin_cmd_tick = 0;
 
     uint8_t current_is_auto_spin = (chassis_behaviour_mode == CHASSIS_AUTO_SPIN) ? 1 : 0;
+    uint8_t spin_mode_request = robot_comm_get_mode_request();
     uint8_t jetson_spin_request = (uint8_t)(
         chassis_jetson_takeover_active() &&
-        robot_comm_get_mode_request() == ROBOT_COMM_MODE_REQUEST_AUTO_SPIN);
-    fp32 spin_speed_target =
-        jetson_spin_request ? JETSON_AUTO_SPIN_SPEED_TARGET : AUTO_SPIN_SPEED_TARGET;
+        robot_comm_mode_request_is_auto_spin(spin_mode_request));
+    uint8_t jetson_spin_high_request = (uint8_t)(
+        jetson_spin_request &&
+        spin_mode_request == ROBOT_COMM_MODE_REQUEST_AUTO_SPIN_HIGH);
+    fp32 spin_speed_target = jetson_spin_request ?
+        (jetson_spin_high_request ? JETSON_AUTO_SPIN_SPEED_HIGH : JETSON_AUTO_SPIN_SPEED_NORMAL) :
+        AUTO_SPIN_SPEED_TARGET;
     robot_chassis_cmd_t usb_cmd;
 
     // ========== 底盘电机离线检测：断电重启后重新软启动 ==========
@@ -840,6 +851,8 @@ static void chassis_auto_spin_control(fp32 *vx_set, fp32 *vy_set, fp32 *wz_set, 
         normal_mode_last_vy = 0.0f;
         first_frame_in_auto_spin = 1;  // 标记为第一帧
         soft_start_enter_count++;
+        jetson_spin_speed_cmd = 0.0f;
+        jetson_spin_cmd_tick = 0;
     }
     else
     {
@@ -871,6 +884,10 @@ static void chassis_auto_spin_control(fp32 *vx_set, fp32 *vy_set, fp32 *wz_set, 
             in_soft_start = 1;
             fp32 progress = (fp32)elapsed_ms / AUTO_SPIN_SOFT_START_TIME_MS;
             spin_speed = spin_speed_target * powf(progress, AUTO_SPIN_SOFT_START_POWER);
+            if (jetson_spin_request)
+            {
+                jetson_spin_speed_cmd = spin_speed;
+            }
         }
         else
         {
@@ -902,15 +919,36 @@ static void chassis_auto_spin_control(fp32 *vx_set, fp32 *vy_set, fp32 *wz_set, 
     }
     else if (jetson_spin_request)
     {
+        // 软启动完成后，上位机可在 3 / 8 rad/s 之间平滑切换目标；
+        // 这里对前馈目标做斜率限幅，避免 mode 2 <-> 4 切换时轮速阶跃。
+        uint32_t current_tick = osKernelSysTick();
+        fp32 ramp_dt = CHASSIS_CONTROL_TIME;
+        if (jetson_spin_cmd_tick != 0U && current_tick >= jetson_spin_cmd_tick)
+        {
+            uint32_t dt_ms = (current_tick - jetson_spin_cmd_tick) * 1000 / configTICK_RATE_HZ;
+            ramp_dt = fp32_constrain((fp32)dt_ms * 0.001f, 0.0f, 0.05f);
+        }
+        jetson_spin_cmd_tick = current_tick;
+        if (jetson_spin_speed_cmd < spin_speed_target)
+        {
+            fp32 next_cmd = jetson_spin_speed_cmd + JETSON_SPIN_ACCEL_RATE * ramp_dt;
+            jetson_spin_speed_cmd = (next_cmd > spin_speed_target) ? spin_speed_target : next_cmd;
+        }
+        else if (jetson_spin_speed_cmd > spin_speed_target)
+        {
+            fp32 next_cmd = jetson_spin_speed_cmd - JETSON_SPIN_DECEL_RATE * ramp_dt;
+            jetson_spin_speed_cmd = (next_cmd < spin_speed_target) ? spin_speed_target : next_cmd;
+        }
+
         // 软启动完成后按 IMU + GM6020 估出的实际底盘 yaw 角速度闭环修正轮速目标：
-        // 目标 3 rad/s 为前馈，PI 补偿打滑、电压与功率限幅造成的稳态偏差。
+        // 斜坡后的目标为前馈，PI 补偿打滑、电压与功率限幅造成的稳态偏差。
         if (toe_is_error(YAW_GIMBAL_MOTOR_TOE) ||
             toe_is_error(BOARD_GYRO_TOE) || toe_is_error(BOARD_ACCEL_TOE))
         {
-            // 反馈源异常时退回原开环 3 rad/s 目标，避免用坏反馈推高轮速。
+            // 反馈源异常时退回开环斜坡目标，避免用坏反馈推高轮速。
             spin_rate_loop_valid = 0;
             spin_rate_integral = 0.0f;
-            *wz_set = spin_speed_target;
+            *wz_set = jetson_spin_speed_cmd;
         }
         else
         {
@@ -920,22 +958,22 @@ static void chassis_auto_spin_control(fp32 *vx_set, fp32 *vy_set, fp32 *wz_set, 
                 spin_rate_integral = 0.0f;
                 spin_rate_loop_valid = 1;
             }
-            uint32_t current_tick = osKernelSysTick();
+            uint32_t rate_tick = osKernelSysTick();
             uint32_t dt_ms = 0;
-            if (current_tick >= spin_rate_loop_tick)
+            if (rate_tick >= spin_rate_loop_tick)
             {
-                dt_ms = (current_tick - spin_rate_loop_tick) * 1000 / configTICK_RATE_HZ;
+                dt_ms = (rate_tick - spin_rate_loop_tick) * 1000 / configTICK_RATE_HZ;
             }
-            spin_rate_loop_tick = current_tick;
+            spin_rate_loop_tick = rate_tick;
             fp32 dt = fp32_constrain((fp32)dt_ms * 0.001f, 0.0f, 0.05f);
-            fp32 rate_err = spin_speed_target - chassis_move_rc_to_vector->chassis_yaw_rate;
+            fp32 rate_err = jetson_spin_speed_cmd - chassis_move_rc_to_vector->chassis_yaw_rate;
             spin_rate_integral = fp32_constrain(
                 spin_rate_integral + JETSON_SPIN_RATE_KI * rate_err * dt,
                 -JETSON_SPIN_RATE_I_LIMIT, JETSON_SPIN_RATE_I_LIMIT);
             fp32 correction = JETSON_SPIN_RATE_KP * rate_err + spin_rate_integral;
             correction = fp32_constrain(correction,
                                         -JETSON_SPIN_RATE_CORR_LIMIT, JETSON_SPIN_RATE_CORR_LIMIT);
-            *wz_set = spin_speed_target + correction;
+            *wz_set = jetson_spin_speed_cmd + correction;
         }
     }
     else
