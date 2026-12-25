@@ -31,6 +31,7 @@
 #include "detect_task.h"
 #include "detect_task.h"
 #include "pid.h"
+#include "robot_comm.h"
 
 
 #define shoot_laser_on()    laser_on()      //??????????
@@ -46,7 +47,7 @@
   * @param[in]      void
   * @retval         void
   */
-static void shoot_set_mode(void);
+static void shoot_set_mode(uint8_t vision_active, uint8_t vision_fire, uint8_t vision_fric_on);
 /**
   * @brief          ??????????
   * @param[in]      void
@@ -243,8 +244,20 @@ void shoot_init(void)
   */
 int16_t shoot_control_loop(void)
 {
+    robot_shoot_cmd_t vision_cmd = {0};
+    uint8_t vision_valid;
+    uint8_t vision_active;
+    uint8_t vision_fire;
+    uint8_t vision_fric_on;
 
-    shoot_set_mode();        //????????
+    vision_valid = robot_comm_get_shoot_cmd(&vision_cmd);
+    /* 遥控器在线时继续走原有遥控逻辑；遥控器离线时才允许视觉接管发射。 */
+    vision_active = (uint8_t)(
+        vision_valid && toe_is_error(DBUS_TOE) && !gimbal_cmd_to_shoot_stop());
+    vision_fire = (uint8_t)(vision_active && vision_cmd.fire && vision_cmd.fric_on);
+    vision_fric_on = (uint8_t)(vision_active && vision_cmd.fric_on);
+
+    shoot_set_mode(vision_active, vision_fire, vision_fric_on);        //????????
     shoot_feedback_update(); //????????
 
     // ========== 检测发射机构断电重启 ==========
@@ -378,7 +391,7 @@ int16_t shoot_control_loop(void)
   * @param[in]      void
   * @retval         void
   */
-static void shoot_set_mode(void)
+static void shoot_set_mode(uint8_t vision_active, uint8_t vision_fire, uint8_t vision_fric_on)
 {
     static uint8_t keyboard_control_fric = 0;  //键盘控制摩擦轮标志
 
@@ -386,100 +399,144 @@ static void shoot_set_mode(void)
     int8_t rc_s = shoot_control.shoot_rc->rc.s[SHOOT_RC_MODE_CHANNEL];
     int8_t rc_s_left = shoot_control.shoot_rc->rc.s[0];   //左拨杆
 
-    //=================== Q/E键控制摩擦轮 ===================
-    //Q键开启摩擦轮
-    if (shoot_control.shoot_rc->key.v & SHOOT_ON_KEYBOARD)
-    {
-        keyboard_control_fric = 1;
-        shoot_control.shoot_mode = SHOOT_READY_FRIC;
-    }
-    //E键关闭摩擦轮
-    else if (shoot_control.shoot_rc->key.v & SHOOT_OFF_KEYBOARD)
-    {
-        keyboard_control_fric = 1;
-        shoot_control.shoot_mode = SHOOT_STOP;
-        shoot_control.current_block_time = 0;
-    }
-
-    //如果左拨杆不在下位，重置键盘控制标志
-    if (keyboard_control_fric && !switch_is_down(rc_s_left))
+    if (vision_active)
     {
         keyboard_control_fric = 0;
-    }
 
-    //=================== 遥控器模式控制（键盘控制未激活时） ===================
-    if (keyboard_control_fric == 0)
-    {
-        //右拨杆下 = 停止
-        if (switch_is_down(rc_s))
+        if (!vision_fric_on)
         {
             shoot_control.shoot_mode = SHOOT_STOP;
-        shoot_control.current_block_time = 0;
+            shoot_control.current_block_time = 0;
         }
-        //右拨杆中/上 = 摩擦轮启动
-        else if (switch_is_mid(rc_s) || switch_is_up(rc_s))
+        else
         {
+            if (shoot_control.shoot_mode == SHOOT_STOP)
+            {
+                shoot_control.shoot_mode = SHOOT_READY_FRIC;
+            }
+        }
+    }
+    else
+    {
+        //=================== Q/E键控制摩擦轮 ===================
+        //Q键开启摩擦轮
+        if (shoot_control.shoot_rc->key.v & SHOOT_ON_KEYBOARD)
+        {
+            keyboard_control_fric = 1;
             shoot_control.shoot_mode = SHOOT_READY_FRIC;
+        }
+        //E键关闭摩擦轮
+        else if (shoot_control.shoot_rc->key.v & SHOOT_OFF_KEYBOARD)
+        {
+            keyboard_control_fric = 1;
+            shoot_control.shoot_mode = SHOOT_STOP;
+            shoot_control.current_block_time = 0;
+        }
+
+        //如果左拨杆不在下位，重置键盘控制标志
+        if (keyboard_control_fric && !switch_is_down(rc_s_left))
+        {
+            keyboard_control_fric = 0;
+        }
+
+        //=================== 遥控器模式控制（键盘控制未激活时） ===================
+        if (keyboard_control_fric == 0)
+        {
+            //右拨杆下 = 停止
+            if (switch_is_down(rc_s))
+            {
+                shoot_control.shoot_mode = SHOOT_STOP;
+                shoot_control.current_block_time = 0;
+            }
+            //右拨杆中/上 = 摩擦轮启动
+            else if (switch_is_mid(rc_s) || switch_is_up(rc_s))
+            {
+                shoot_control.shoot_mode = SHOOT_READY_FRIC;
+            }
         }
     }
 
     //=================== 摩擦轮启动后自动进入拨弹轮准备状态 ===================
-    //当摩擦轮PWM达到1500以上时，认为摩擦轮已准备好
-    /* ready only when CAN feedback confirms both friction wheels reached speed */
     if (shoot_control.shoot_mode == SHOOT_READY_FRIC && shoot_fric_is_ready())
     {
         shoot_control.shoot_mode = SHOOT_READY_BULLET;
     }
 
     //=================== 拨弹轮控制 ===================
-    //支持两种方式控制拨弹：鼠标左键 或 遥控器右拨杆上拨
-    //重要：必须等摩擦轮准备就绪后才能拨弹
-    if(shoot_control.shoot_mode >= SHOOT_READY_BULLET)
+    if (shoot_control.shoot_mode >= SHOOT_READY_BULLET)
     {
-        // 检查摩擦轮是否准备就绪（PWM达到1500以上，认为摩擦轮已启动）
         uint8_t fric_ready = shoot_fric_is_ready();
 
-        // 鼠标右键按下且摩擦轮就绪，拨弹轮反转
-        if (fric_ready && shoot_control.press_r)
+        if (vision_active)
         {
-            shoot_control.shoot_mode = SHOOT_CONTINUE_BULLET;
-            shoot_control.trigger_speed_set = -4.0f;  // 反转速度
+            if (fric_ready && vision_fire && vision_fric_on)
+            {
+                shoot_control.shoot_mode = SHOOT_CONTINUE_BULLET;
+                shoot_control.trigger_speed_set = CONTINUE_TRIGGER_SPEED;
+            }
+            else if (shoot_control.shoot_mode == SHOOT_CONTINUE_BULLET)
+            {
+                shoot_control.shoot_mode = SHOOT_READY_BULLET;
+                shoot_control.block_time = 0;
+                shoot_control.reverse_time = 0;
+                shoot_control.current_block_time = 0;
+                shoot_control.trigger_speed_set = CONTINUE_TRIGGER_SPEED;
+            }
         }
-        // 鼠标左键按下 或 右拨杆上拨，且摩擦轮就绪，拨弹轮转动（连发模式）
-        else if (fric_ready && (shoot_control.press_l || switch_is_up(rc_s)))
+        else
         {
-            shoot_control.shoot_mode = SHOOT_CONTINUE_BULLET;
-            shoot_control.trigger_speed_set = CONTINUE_TRIGGER_SPEED;  // 正转速度
-        }
-        // 停止拨弹
-        else if(shoot_control.shoot_mode == SHOOT_CONTINUE_BULLET)
-        {
-            shoot_control.shoot_mode = SHOOT_READY_BULLET;
-            shoot_control.block_time = 0;
-            shoot_control.reverse_time = 0;
-            shoot_control.current_block_time = 0;
-            shoot_control.trigger_speed_set = CONTINUE_TRIGGER_SPEED;  // 重置为正数
+            // 鼠标右键按下且摩擦轮就绪，拨弹轮反转
+            if (fric_ready && shoot_control.press_r)
+            {
+                shoot_control.shoot_mode = SHOOT_CONTINUE_BULLET;
+                shoot_control.trigger_speed_set = -4.0f;  // 反转速度
+            }
+            // 鼠标左键按下 或 右拨杆上拨，且摩擦轮就绪，拨弹轮转动（连发模式）
+            else if (fric_ready && (shoot_control.press_l || switch_is_up(rc_s)))
+            {
+                shoot_control.shoot_mode = SHOOT_CONTINUE_BULLET;
+                shoot_control.trigger_speed_set = CONTINUE_TRIGGER_SPEED;  // 正转速度
+            }
+            // 停止拨弹
+            else if (shoot_control.shoot_mode == SHOOT_CONTINUE_BULLET)
+            {
+                shoot_control.shoot_mode = SHOOT_READY_BULLET;
+                shoot_control.block_time = 0;
+                shoot_control.reverse_time = 0;
+                shoot_control.current_block_time = 0;
+                shoot_control.trigger_speed_set = CONTINUE_TRIGGER_SPEED;  // 重置为正数
+            }
         }
     }
 
     //=================== 热量限制 ===================
     get_shoot_heat0_limit_and_heat0(&shoot_control.heat_limit, &shoot_control.heat);
-    if(!toe_is_error(REFEREE_TOE) && (shoot_control.heat + SHOOT_HEAT_REMAIN_VALUE > shoot_control.heat_limit))
+    if (!toe_is_error(REFEREE_TOE) &&
+        (shoot_control.heat + SHOOT_HEAT_REMAIN_VALUE > shoot_control.heat_limit))
     {
-        if(shoot_control.shoot_mode == SHOOT_CONTINUE_BULLET)
+        if (shoot_control.shoot_mode == SHOOT_CONTINUE_BULLET)
         {
             shoot_control.shoot_mode = SHOOT_READY_BULLET;
         }
     }
 
-    //=================== 云台停止命令 ===================
+    //=================== 安全停止 ===================
     if (gimbal_cmd_to_shoot_stop())
     {
         shoot_control.shoot_mode = SHOOT_STOP;
         shoot_control.current_block_time = 0;
         keyboard_control_fric = 0;
     }
+
+    // 遥控器离线且没有有效视觉发射指令：强制停止，避免旧开关状态误触发。
+    if (!vision_active && toe_is_error(DBUS_TOE))
+    {
+        shoot_control.shoot_mode = SHOOT_STOP;
+        shoot_control.current_block_time = 0;
+        keyboard_control_fric = 0;
+    }
 }
+
 /**
   * @brief          ??????????
   * @param[in]      void

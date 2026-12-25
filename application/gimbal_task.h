@@ -75,8 +75,9 @@
 
 //yaw encode angle close-loop PID params, max out and max iout
 //yaw ???? ?????????? PID??????? PID???????????????
-// USB 云台设定值限速（rad/s）：直接阶跃注入会把速度环打饱和，产生极限环振荡
-#define USB_GIMBAL_MAX_RATE 3.0f
+// USB 云台设定值限速（rad/s）：放开小陀螺期间的视觉接管后，
+// 需覆盖 8 rad/s 小陀螺反向补偿并留出跟踪余量；仿真验证 10/20 rad/s 可跟踪。
+#define USB_GIMBAL_MAX_RATE 10.0f
 
 #define YAW_ENCODE_RELATIVE_PID_KP        15.0f  // 提高KP，响应更干脆（恢复原值：降增益只降低振荡频率，未消除）
 #define YAW_ENCODE_RELATIVE_PID_KI        0.0f

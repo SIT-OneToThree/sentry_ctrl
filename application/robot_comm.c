@@ -211,6 +211,9 @@ static uint8_t latest_cmd_valid;
 static robot_gimbal_cmd_t latest_gimbal_cmd;
 static uint32_t latest_gimbal_cmd_tick;
 static uint8_t latest_gimbal_cmd_valid;
+static robot_shoot_cmd_t latest_shoot_cmd;
+static uint32_t latest_shoot_cmd_tick;
+static uint8_t latest_shoot_cmd_valid;
 static uint8_t latest_mode_request;
 static uint32_t latest_mode_request_tick;
 static volatile uint32_t latest_usb_frame_tick;
@@ -294,6 +297,9 @@ void robot_comm_init(void)
     memset(&latest_gimbal_cmd, 0, sizeof(latest_gimbal_cmd));
     latest_gimbal_cmd_tick = 0;
     latest_gimbal_cmd_valid = 0;
+    memset(&latest_shoot_cmd, 0, sizeof(latest_shoot_cmd));
+    latest_shoot_cmd_tick = 0;
+    latest_shoot_cmd_valid = 0;
     latest_usb_frame_tick = 0;
     last_telemetry_tick = HAL_GetTick();
 #if !ROBOT_COMM_TEXT_TELEMETRY
@@ -488,6 +494,46 @@ bool_t robot_comm_get_gimbal_cmd(robot_gimbal_cmd_t *cmd)
         __enable_irq();
     }
 
+    return valid;
+}
+
+bool_t robot_comm_get_shoot_cmd(robot_shoot_cmd_t *cmd)
+{
+    uint32_t now;
+    bool_t valid;
+    uint32_t primask;
+
+    if (cmd == NULL)
+    {
+        return 0;
+    }
+
+    now = HAL_GetTick();
+    primask = __get_PRIMASK();
+    __disable_irq();
+    valid = latest_shoot_cmd_valid &&
+            ((uint32_t)(now - latest_shoot_cmd_tick) <=
+             ROBOT_COMM_SHOOT_CMD_TIMEOUT_MS);
+    if (valid)
+    {
+        *cmd = latest_shoot_cmd;
+    }
+    else
+    {
+        latest_shoot_cmd_valid = 0;
+    }
+    if (primask == 0U)
+    {
+        __enable_irq();
+    }
+
+    /* 视觉开火必须同时具备新鲜控制链路，避免 USB 断流后残留 fire 位。 */
+    if (valid && !robot_comm_is_control_active())
+    {
+        cmd->fire = 0U;
+        cmd->fric_on = 0U;
+        valid = 0;
+    }
     return valid;
 }
 
@@ -905,14 +951,24 @@ static void parse_command(const uint8_t *frame, uint16_t size)
         latest_gimbal_cmd.pitch = command.data.gimbal.pitch;
         latest_gimbal_cmd.pitch_vel = 0.0f;
         latest_gimbal_cmd.pitch_acc = 0.0f;
+        latest_gimbal_cmd.fire = (uint8_t)(command.data.shoot.fire ? 1U : 0U);
+        latest_gimbal_cmd.fric_on = (uint8_t)(command.data.shoot.fric_on ? 1U : 0U);
+        latest_shoot_cmd.fire = latest_gimbal_cmd.fire;
+        latest_shoot_cmd.fric_on = latest_gimbal_cmd.fric_on;
+        latest_shoot_cmd.timestamp = command.timestamp;
         latest_gimbal_cmd.timestamp = command.timestamp;
         latest_gimbal_cmd_tick = now;
         latest_gimbal_cmd_valid = 1U;
+        latest_shoot_cmd_tick = now;
+        latest_shoot_cmd_valid = 1U;
     }
     else
     {
         latest_gimbal_cmd.mode = 0U;
         latest_gimbal_cmd_valid = 0U;
+        latest_shoot_cmd.fire = 0U;
+        latest_shoot_cmd.fric_on = 0U;
+        latest_shoot_cmd_valid = 0U;
     }
 
     if (primask == 0U)

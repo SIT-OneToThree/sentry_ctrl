@@ -413,6 +413,7 @@ void gimbal_task(void const *pvParameters)
         const uint8_t usb_gimbal_valid = robot_comm_get_gimbal_cmd(&gimbal_cmd);
         uint8_t remote_override;
         uint8_t usb_gimbal_active;
+        uint8_t auto_spin_mode_active;
         uint8_t auto_spin_hold_active;
 
         if (gimbal_remote_input_active())
@@ -425,15 +426,17 @@ void gimbal_task(void const *pvParameters)
              (uint32_t)(now - remote_override_tick) <= GIMBAL_RC_OVERRIDE_HOLD_MS);
         usb_gimbal_active = (uint8_t)(usb_gimbal_valid && !remote_override);
 
-        /* 上位机 tracking==2 触发 JETSON 小陀螺时，云台保持进入时刻的当前世界角。
-         * 0x01 帧的云台字段默认/0 也是有效目标，不能让它把云台复位到 0°；
-         * 仅在 JETSON 接管条件成立且非校准/非遥控强制优先时生效。 */
-        auto_spin_hold_active = (uint8_t)(
+        /* 上位机 tracking==2/4 触发 JETSON 小陀螺时：
+         * - 有新鲜有效的视觉云台指令（0x01 gimbal.yaw/pitch）时，视觉自瞄接管云台；
+         * - 无视觉指令（未使能/超时/遥控优先/校准）时，云台保持进入小陀螺时的世界角。
+         * 这样导航小陀螺与自瞄不再互斥，同时保留丢指令自动回锁的安全回退。 */
+        auto_spin_mode_active = (uint8_t)(
             robot_comm_mode_request_is_auto_spin(robot_comm_get_mode_request()) &&
             toe_is_lost(DBUS_TOE) &&
             robot_comm_is_control_active() &&
             !gimbal_cmd_to_chassis_stop_allow_jetson() &&
             !gimbal_remote_forced_priority());
+        auto_spin_hold_active = (uint8_t)(auto_spin_mode_active && !usb_gimbal_active);
         if (!auto_spin_hold_active)
         {
             auto_spin_hold_valid = 0;
@@ -521,10 +524,10 @@ void gimbal_task(void const *pvParameters)
         {
             if (auto_spin_hold_active || usb_gimbal_active)
             {
-                /* USB 自瞄只接管云台，不屏蔽拨弹；自动小陀螺锁角或遥控器离线时仍停止拨弹。 */
+                /* 发射电流统一由 shoot_control_loop() 按遥控/视觉安全和热控状态门控；
+                 * 视觉接管小陀螺期间必须允许视觉开火，不能再按 DBUS 离线一律清零。 */
                 CAN_cmd_gimbal(yaw_can_set_current, pitch_can_set_current,
-                               (auto_spin_hold_active || toe_is_error(DBUS_TOE)) ?
-                               0 : shoot_can_set_current, 0);
+                               shoot_can_set_current, 0);
             }
             else if (toe_is_error(DBUS_TOE))
             {
