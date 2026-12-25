@@ -11,6 +11,7 @@
 
 #include "CAN_receive.h"
 #include "INS_task.h"
+#include "chassis_behaviour.h"
 #include "chassis_task.h"
 #include "detect_task.h"
 #include "gimbal_task.h"
@@ -316,6 +317,8 @@ void robot_comm_init(void)
     memcpy(debug_packet.packages[5].name, "wh1_cur", 7U);
     memcpy(debug_packet.packages[6].name, "wh2_cur", 7U);
     memcpy(debug_packet.packages[7].name, "wh3_cur", 7U);
+    memcpy(debug_packet.packages[8].name, "mode_req", 8U);
+    memcpy(debug_packet.packages[9].name, "beh_mode", 8U);
     prepare_header(&debug_packet.header, ROBOT_COMM_DEBUG_ID, sizeof(debug_packet));
     last_wheel_debug_tick = HAL_GetTick();
 #endif
@@ -1049,6 +1052,8 @@ static void send_wheel_debug(void)
             debug_packet.packages[4U + i].data = (float)motor->given_current;
         }
     }
+    debug_packet.packages[8].data = (float)robot_comm_get_mode_request();
+    debug_packet.packages[9].data = (float)chassis_behaviour_mode;
     debug_packet.timestamp = HAL_GetTick();
     send_packet(&debug_packet, sizeof(debug_packet));
 }

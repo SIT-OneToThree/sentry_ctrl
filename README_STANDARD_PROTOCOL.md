@@ -79,7 +79,8 @@ CRC8 初始值为 `0xFF`，CRC16 初始值为 `0xFFFF`，算法与
 因此每类包的周期为 20 ms。`0x01` 诊断包独立每 50 ms 发送一次，仅在
 `ROBOT_COMM_WHEEL_DEBUG_TELEMETRY` 为 1 时开启。驱动需以 `debug:=true`
 启动，诊断包会发布到 `/serial/debug/wh0_rpm` ... `/serial/debug/wh3_cur`
-（四轮编码器 `speed_rpm` 与 `given_current`）。对应常规 ROS 话题为：
+（四轮编码器 `speed_rpm` 与 `given_current`），以及 `/serial/debug/mode_req`、
+`/serial/debug/beh_mode`（上位机 tracking 请求与底盘行为枚举）。对应常规 ROS 话题为：
 
 ```text
 /serial/imu
