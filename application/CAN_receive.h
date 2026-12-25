@@ -27,6 +27,16 @@
 #define YAW_CAN hcan1
 #define GIMBAL_CAN hcan2
 
+/* Friction wheel ESCs are on CAN2. IDs must be distinct and in 1..4. */
+#define FRIC_ESC_ID1 3
+#define FRIC_ESC_ID2 4
+#if (FRIC_ESC_ID1 < 1) || (FRIC_ESC_ID1 > 4) || (FRIC_ESC_ID2 < 1) || (FRIC_ESC_ID2 > 4) || (FRIC_ESC_ID1 == FRIC_ESC_ID2)
+#error "Friction ESC IDs must be distinct and within 1..4"
+#endif
+#define CAN_FRIC_M1_ID (0x200 + FRIC_ESC_ID1)
+#define CAN_FRIC_M2_ID (0x200 + FRIC_ESC_ID2)
+
+
 /* CAN send and receive ID */
 typedef enum
 {
@@ -71,6 +81,9 @@ typedef struct
   * @retval         none
   */
 extern void CAN_cmd_gimbal(int16_t yaw, int16_t pitch, int16_t shoot, int16_t rev);
+
+/* CAN2 0x200 frame: current commands for the two friction ESCs. */
+extern void CAN_cmd_friction(int16_t motor1, int16_t motor2);
 
 /**
   * @brief          send CAN packet of ID 0x700, it will set chassis motor 3508 to quick ID setting
@@ -137,6 +150,9 @@ extern const motor_measure_t *get_pitch_gimbal_motor_measure_point(void);
   * @retval         电机数据指针
   */
 extern const motor_measure_t *get_trigger_motor_measure_point(void);
+
+/* Friction motor feedback: 0 = FRIC_ESC_ID1, 1 = FRIC_ESC_ID2. */
+extern const motor_measure_t *get_friction_motor_measure_point(uint8_t i);
 
 /**
   * @brief          return the chassis 3508 motor data point

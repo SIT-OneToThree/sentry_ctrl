@@ -34,6 +34,23 @@
 
 #define SHOOT_FRIC_PWM_ADD_VALUE    100.0f
 
+/* Friction wheels: M3508 + C620 on CAN2 (ESC IDs 3/4 by default). */
+#define FRIC_MAX_RPM                5000.0f
+#define FRIC_READY_RPM              (FRIC_MAX_RPM * 0.8333333f)
+/* Below this target the speed loop is disabled and current is zero. */
+#define FRIC_MIN_CONTROL_RPM        100.0f
+#define FRIC_RPM_TO_RADPS           0.1047197551196597746f
+#define FRIC_MOTOR1_DIR             1.0f
+#define FRIC_MOTOR2_DIR             -1.0f
+#define FRIC_SPEED_PID_KP           2000.0f
+#define FRIC_SPEED_PID_KI           2.0f
+#define FRIC_SPEED_PID_KD           0.0f
+#define FRIC_SPEED_PID_MAX_OUT      6000.0f
+#define FRIC_SPEED_PID_MAX_IOUT     2000.0f
+/* Cross-couple the two wheel targets to reduce their speed difference. */
+#define FRIC_SYNC_KP                0.5f
+
+
 //���Ħ���ּ���� �ر�
 #define SHOOT_ON_KEYBOARD           KEY_PRESSED_OFFSET_Q
 #define SHOOT_OFF_KEYBOARD          KEY_PRESSED_OFFSET_E
@@ -76,11 +93,18 @@
 #define TRIGGER_ANGLE_PID_KI        0.5f
 #define TRIGGER_ANGLE_PID_KD        0.0f
 
-#define TRIGGER_BULLET_PID_MAX_OUT  10000.0f
-#define TRIGGER_BULLET_PID_MAX_IOUT 9000.0f
+/* trigger current limit: C610 10000 = 10 A, 3500 = 3.5 A */
+#define TRIGGER_CURRENT_LIMIT       3500.0f
 
-#define TRIGGER_READY_PID_MAX_OUT   10000.0f
-#define TRIGGER_READY_PID_MAX_IOUT  7000.0f
+#define TRIGGER_BULLET_PID_MAX_OUT  3500.0f
+#define TRIGGER_BULLET_PID_MAX_IOUT 3200.0f
+
+#define TRIGGER_READY_PID_MAX_OUT   3500.0f
+#define TRIGGER_READY_PID_MAX_IOUT  3200.0f
+
+/* current stall: current above threshold + low speed -> turn back */
+#define TRIGGER_BLOCK_CURRENT       3000
+#define TRIGGER_BLOCK_CURRENT_TIME  300
 
 
 #define SHOOT_HEAT_REMAIN_VALUE     80
@@ -125,6 +149,7 @@ typedef struct
 
     uint16_t block_time;
     uint16_t reverse_time;
+    uint16_t current_block_time;   /* current stall counter */
     bool_t move_flag;
 
     bool_t key;
@@ -135,6 +160,10 @@ typedef struct
 
     uint8_t trigger_motor_was_offline;  // 拨弹轮上一帧是否离�?
     uint8_t fric_need_restart;          // 摩擦轮需要重启标�?
+    pid_type_def fric_speed_pid[2];
+    int16_t fric_current[2];
+    fp32 fric_target_rpm[2];
+    uint8_t fric_was_offline;
 } shoot_control_t;
 
 //�����������̨ʹ��ͬһ��can��id��Ҳ�����������̨������ִ��?

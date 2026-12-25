@@ -75,6 +75,8 @@ enum errorList
     REFEREE_TOE,
     RM_IMU_TOE,
     OLED_TOE,
+    FRIC_MOTOR1_TOE,
+    FRIC_MOTOR2_TOE,
     ERROR_LIST_LENGHT,
 };
 

@@ -45,11 +45,14 @@ motor data,  0:chassis motor1 3508;1:chassis motor3 3508;2:chassis motor3 3508;3
 电机数据, 0:底盘电机1 3508电机,  1:底盘电机2 3508电机,2:底盘电机3 3508电机,3:底盘电机4 3508电机;
 4:yaw云台电机 6020电机; 5:pitch云台电机 6020电机; 6:拨弹电机 2006电机*/
 static motor_measure_t motor_chassis[7];
+static motor_measure_t motor_fric[2];
 
 static CAN_TxHeaderTypeDef  gimbal_tx_message;
 static uint8_t              gimbal_can_send_data[8];
 static CAN_TxHeaderTypeDef  chassis_tx_message;
 static uint8_t              chassis_can_send_data[8];
+static CAN_TxHeaderTypeDef  friction_tx_message;
+static uint8_t              friction_can_send_data[8];
 
 /**
   * @brief          hal CAN fifo call back, receive motor data
@@ -68,27 +71,60 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
 
     HAL_CAN_GetRxMessage(hcan, CAN_RX_FIFO0, &rx_header, rx_data);
 
-    switch (rx_header.StdId)
+    if (hcan == &hcan2)
     {
-        case CAN_3508_M1_ID:
-        case CAN_3508_M2_ID:
-        case CAN_3508_M3_ID:
-        case CAN_3508_M4_ID:
-        case CAN_YAW_MOTOR_ID:
-        case CAN_PIT_MOTOR_ID:
-        case CAN_TRIGGER_MOTOR_ID:
+        switch (rx_header.StdId)
         {
-            static uint8_t i = 0;
-            //get motor id
-            i = rx_header.StdId - CAN_3508_M1_ID;
-            get_motor_measure(&motor_chassis[i], rx_data);
-            detect_hook(CHASSIS_MOTOR1_TOE + i);
-            break;
+            case CAN_FRIC_M1_ID:
+            {
+                get_motor_measure(&motor_fric[0], rx_data);
+                detect_hook(FRIC_MOTOR1_TOE);
+                break;
+            }
+            case CAN_FRIC_M2_ID:
+            {
+                get_motor_measure(&motor_fric[1], rx_data);
+                detect_hook(FRIC_MOTOR2_TOE);
+                break;
+            }
+            case CAN_PIT_MOTOR_ID:
+            {
+                get_motor_measure(&motor_chassis[5], rx_data);
+                detect_hook(PITCH_GIMBAL_MOTOR_TOE);
+                break;
+            }
+            case CAN_TRIGGER_MOTOR_ID:
+            {
+                get_motor_measure(&motor_chassis[6], rx_data);
+                detect_hook(TRIGGER_MOTOR_TOE);
+                break;
+            }
+            default:
+                break;
         }
-
-        default:
+    }
+    else
+    {
+        switch (rx_header.StdId)
         {
-            break;
+            case CAN_3508_M1_ID:
+            case CAN_3508_M2_ID:
+            case CAN_3508_M3_ID:
+            case CAN_3508_M4_ID:
+            {
+                uint8_t i = (uint8_t)(rx_header.StdId - CAN_3508_M1_ID);
+                get_motor_measure(&motor_chassis[i], rx_data);
+                detect_hook(CHASSIS_MOTOR1_TOE + i);
+                break;
+            }
+            case CAN_YAW_MOTOR_ID:
+            {
+                get_motor_measure(&motor_chassis[4], rx_data);
+                detect_hook(YAW_GIMBAL_MOTOR_TOE);
+                break;
+            }
+            default:
+                break;
         }
     }
 }
@@ -139,6 +175,29 @@ void CAN_cmd_gimbal(int16_t yaw, int16_t pitch, int16_t shoot, int16_t rev)
     gimbal_can_send_data[6] = 0;
     gimbal_can_send_data[7] = 0;
     HAL_CAN_AddTxMessage(&GIMBAL_CAN, &gimbal_tx_message, gimbal_can_send_data, &send_mail_box);
+}
+
+/* Send current commands to the two C620 friction ESCs on CAN2. */
+void CAN_cmd_friction(int16_t motor1, int16_t motor2)
+{
+    uint32_t send_mail_box;
+    uint8_t idx1 = (uint8_t)((FRIC_ESC_ID1 - 1) * 2);
+    uint8_t idx2 = (uint8_t)((FRIC_ESC_ID2 - 1) * 2);
+
+    friction_tx_message.StdId = CAN_CHASSIS_ALL_ID;
+    friction_tx_message.IDE = CAN_ID_STD;
+    friction_tx_message.RTR = CAN_RTR_DATA;
+    friction_tx_message.DLC = 0x08;
+    for (uint8_t i = 0; i < 8; i++)
+    {
+        friction_can_send_data[i] = 0;
+    }
+    friction_can_send_data[idx1] = (uint8_t)(motor1 >> 8);
+    friction_can_send_data[idx1 + 1] = (uint8_t)motor1;
+    friction_can_send_data[idx2] = (uint8_t)(motor2 >> 8);
+    friction_can_send_data[idx2 + 1] = (uint8_t)motor2;
+
+    HAL_CAN_AddTxMessage(&GIMBAL_CAN, &friction_tx_message, friction_can_send_data, &send_mail_box);
 }
 
 /**
@@ -266,4 +325,8 @@ const motor_measure_t *get_trigger_motor_measure_point(void)
 const motor_measure_t *get_chassis_motor_measure_point(uint8_t i)
 {
     return &motor_chassis[(i & 0x03)];
+}
+const motor_measure_t *get_friction_motor_measure_point(uint8_t i)
+{
+    return &motor_fric[(i & 0x01)];
 }
