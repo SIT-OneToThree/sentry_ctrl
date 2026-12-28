@@ -44,9 +44,9 @@
 
 //yaw speed close-loop PID params, max out and max iout
 //yaw ???? PID??????? PID???????????????
-#define YAW_SPEED_PID_KP        3500.0f
-#define YAW_SPEED_PID_KI        20.0f
-#define YAW_SPEED_PID_KD        600.0f
+#define YAW_SPEED_PID_KP        7000.0f
+#define YAW_SPEED_PID_KI        35.0f
+#define YAW_SPEED_PID_KD        200.0f
 #define YAW_SPEED_PID_MAX_OUT   30000.0f
 /* GM6020 voltage mode: spinning at 8 rad/s needs ~7.2k counts of back-EMF
  * compensation; the old 5000 integral clamp forced an ~8.8 deg steady
@@ -64,11 +64,13 @@
 
 //yaw gyro angle close-loop PID params, max out and max iout
 //yaw ???? ?????????????? PID??????? PID???????????????
-#define YAW_GYRO_ABSOLUTE_PID_KP        9.5f  // 临界阻尼甜点：兼顾快速响应与低滞后
+#define YAW_GYRO_ABSOLUTE_PID_KP        11.0f // 配合加强后的速度内环，兼顾快速回扫与低滞后
 #define YAW_GYRO_ABSOLUTE_PID_KI        0.f
-#define YAW_GYRO_ABSOLUTE_PID_KD        0.45f // 临界阻尼外环速度阻尼，抑制阶跃与换板超调
+#define YAW_GYRO_ABSOLUTE_PID_KD        0.30f // 适度外环速度阻尼，抑制阶跃超调与高频抖动
 #define YAW_GYRO_ABSOLUTE_PID_MAX_OUT   12.0f
 #define YAW_GYRO_ABSOLUTE_PID_MAX_IOUT  0.0f
+/* 外环 1:1 速度前馈系数：直接叠加到速度设定而不放大外环 D 项，避免 1~2Hz 增益凸峰 */
+#define GIMBAL_VEL_FF_GAIN              1.0f
 
 //pitch encode angle close-loop PID params, max out and max iout
 //pitch ???? ?????????? PID??????? PID???????????????
@@ -212,6 +214,7 @@ typedef struct
     fp32 absolute_angle_set; //rad
     fp32 motor_gyro;         //rad/s
     fp32 motor_gyro_set;
+    fp32 vel_ff;             //rad/s, 上位机规划速度前馈
     fp32 motor_speed;
     fp32 raw_cmd_current;
     fp32 current_set;

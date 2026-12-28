@@ -469,6 +469,8 @@ void gimbal_task(void const *pvParameters)
                 auto_spin_hold_yaw_set;
             gimbal_control.gimbal_pitch_motor.absolute_angle_set =
                 auto_spin_hold_pitch_set;
+            gimbal_control.gimbal_yaw_motor.vel_ff = 0.0f;
+            gimbal_control.gimbal_pitch_motor.vel_ff = 0.0f;
             usb_gimbal_set_valid = 0;
         }
         else if (usb_gimbal_active)
@@ -495,15 +497,21 @@ void gimbal_task(void const *pvParameters)
                 usb_gimbal_yaw_set = rad_format(
                     usb_gimbal_yaw_set + fp32_constrain(yaw_err, -max_step, max_step));
                 gimbal_control.gimbal_yaw_motor.absolute_angle_set = usb_gimbal_yaw_set;
+                gimbal_control.gimbal_yaw_motor.vel_ff =
+                    fp32_constrain(gimbal_cmd.yaw_vel, -10.0f, 10.0f);
 
                 float pitch_err = gimbal_cmd.pitch - usb_gimbal_pitch_set;
                 usb_gimbal_pitch_set += fp32_constrain(pitch_err, -max_step, max_step);
                 gimbal_control.gimbal_pitch_motor.absolute_angle_set = usb_gimbal_pitch_set;
+                gimbal_control.gimbal_pitch_motor.vel_ff =
+                    fp32_constrain(gimbal_cmd.pitch_vel, -10.0f, 10.0f);
             }
         }
         else
         {
             usb_gimbal_set_valid = 0;
+            gimbal_control.gimbal_yaw_motor.vel_ff = 0.0f;
+            gimbal_control.gimbal_pitch_motor.vel_ff = 0.0f;
             gimbal_set_control(&gimbal_control);             //?????????????
         }
         gimbal_control_loop(&gimbal_control);                //???????PID????
@@ -1198,7 +1206,11 @@ static void gimbal_motor_absolute_angle_control(gimbal_motor_t *gimbal_motor)
     {
         angle_err = 0.0f;
     }
-    gimbal_motor->motor_gyro_set = gimbal_PID_calc_deadzone(&gimbal_motor->gimbal_motor_absolute_angle_pid, gimbal_motor->absolute_angle, gimbal_motor->absolute_angle_set, gimbal_motor->motor_gyro, angle_err);
+    /* 外环速度前馈：保持 -kd*motor_gyro 物理阻尼不变，直接在速度设定上叠加 1:1 速度前馈，
+     * 既大幅降低匀速跟板与正弦滞后，又避免 (1+kd) 倍前馈在 1~2Hz 引发增益过冲。 */
+    fp32 gyro_cmd = gimbal_PID_calc_deadzone(&gimbal_motor->gimbal_motor_absolute_angle_pid, gimbal_motor->absolute_angle, gimbal_motor->absolute_angle_set, gimbal_motor->motor_gyro, angle_err)
+                    + GIMBAL_VEL_FF_GAIN * gimbal_motor->vel_ff;
+    gimbal_motor->motor_gyro_set = fp32_constrain(gyro_cmd, -gimbal_motor->gimbal_motor_absolute_angle_pid.max_out, gimbal_motor->gimbal_motor_absolute_angle_pid.max_out);
     gimbal_motor->current_set = PID_calc(&gimbal_motor->gimbal_motor_gyro_pid, gimbal_motor->motor_gyro, gimbal_motor->motor_gyro_set);
     if (gimbal_motor == &gimbal_control.gimbal_pitch_motor)
     {

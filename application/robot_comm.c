@@ -946,10 +946,12 @@ static void parse_command(const uint8_t *frame, uint16_t size)
     {
         latest_gimbal_cmd.mode = 1U;
         latest_gimbal_cmd.yaw = command.data.gimbal.yaw;
-        latest_gimbal_cmd.yaw_vel = 0.0f;
+        latest_gimbal_cmd.yaw_vel =
+            command_value_valid(command.data.chassis.yaw, 10.0f) ? command.data.chassis.yaw : 0.0f;
         latest_gimbal_cmd.yaw_acc = 0.0f;
         latest_gimbal_cmd.pitch = command.data.gimbal.pitch;
-        latest_gimbal_cmd.pitch_vel = 0.0f;
+        latest_gimbal_cmd.pitch_vel =
+            command_value_valid(command.data.chassis.pitch, 10.0f) ? command.data.chassis.pitch : 0.0f;
         latest_gimbal_cmd.pitch_acc = 0.0f;
         latest_gimbal_cmd.fire = (uint8_t)(command.data.shoot.fire ? 1U : 0U);
         latest_gimbal_cmd.fric_on = (uint8_t)(command.data.shoot.fric_on ? 1U : 0U);
