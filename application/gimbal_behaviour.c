@@ -435,6 +435,21 @@ bool_t gimbal_cmd_to_shoot_stop(void)
     }
 }
 
+bool_t gimbal_cmd_to_shoot_stop_allow_jetson(void)
+{
+    if (gimbal_behaviour == GIMBAL_CALI)
+    {
+        return 1;
+    }
+
+    if (gimbal_behaviour == GIMBAL_ZERO_FORCE && !toe_is_error(DBUS_TOE))
+    {
+        return 1;
+    }
+
+    return 0;
+}
+
 
 /**
   * @brief          gimbal behave mode set.

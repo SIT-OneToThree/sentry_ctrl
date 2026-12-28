@@ -251,9 +251,12 @@ int16_t shoot_control_loop(void)
     uint8_t vision_fric_on;
 
     vision_valid = robot_comm_get_shoot_cmd(&vision_cmd);
-    /* 遥控器在线时继续走原有遥控逻辑；遥控器离线时才允许视觉接管发射。 */
+    /* 遥控器在线时继续走原有遥控逻辑；遥控器离线时才允许视觉接管发射。
+     * 注意：DBUS 离线期间 gimbal_behaviour 会保持在 GIMBAL_ZERO_FORCE，
+     * 必须使用 *_allow_jetson 变体，否则视觉发射永远被误拦停。 */
     vision_active = (uint8_t)(
-        vision_valid && toe_is_error(DBUS_TOE) && !gimbal_cmd_to_shoot_stop());
+        vision_valid && toe_is_error(DBUS_TOE) &&
+        !gimbal_cmd_to_shoot_stop_allow_jetson());
     vision_fire = (uint8_t)(vision_active && vision_cmd.fire && vision_cmd.fric_on);
     vision_fric_on = (uint8_t)(vision_active && vision_cmd.fric_on);
 
@@ -521,7 +524,7 @@ static void shoot_set_mode(uint8_t vision_active, uint8_t vision_fire, uint8_t v
     }
 
     //=================== 安全停止 ===================
-    if (gimbal_cmd_to_shoot_stop())
+    if (vision_active ? gimbal_cmd_to_shoot_stop_allow_jetson() : gimbal_cmd_to_shoot_stop())
     {
         shoot_control.shoot_mode = SHOOT_STOP;
         shoot_control.current_block_time = 0;

@@ -156,4 +156,12 @@ extern bool_t gimbal_cmd_to_chassis_stop_allow_jetson(void);
   */
 extern bool_t gimbal_cmd_to_shoot_stop(void);
 
+/**
+  * @brief          gimbal stop condition used only for Jetson vision shoot control
+  * @retval         1: stop; 0: Jetson vision may control friction wheels and trigger
+  * @note           DBUS loss leaves gimbal_behaviour at GIMBAL_ZERO_FORCE and must
+  *                 not block vision shooting while USB gimbal/shoot control is active.
+  */
+extern bool_t gimbal_cmd_to_shoot_stop_allow_jetson(void);
+
 #endif
