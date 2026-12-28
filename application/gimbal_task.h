@@ -37,10 +37,10 @@
 #define PITCH_SPEED_PID_KI        20.0f    // 大幅降低积分项KI，减少积分累积导致的抖动
 #define PITCH_SPEED_PID_KD        100.0f   // 增加微分项，抑制超调
 #define PITCH_SPEED_PID_MAX_OUT   30000.0f
-#define PITCH_SPEED_PID_MAX_IOUT  3000.0f  // 降低积分限幅
-/* Pitch 重力前馈：枪管前重，水平(absolute_angle=0)实测保持电压约 -10575 码，
- * 负号为抬头对抗重力方向；叠加 PITCH_GRAVITY_FF * cos(absolute_angle) 消除低头静差。 */
-#define PITCH_GRAVITY_FF          (-10000.0f)
+#define PITCH_SPEED_PID_MAX_IOUT  6000.0f  // 提高积分裕量，确保俯仰上下双方向均能快速消除静差
+/* Pitch 重力前馈：枪管前重，水平(absolute_angle=0)实测向上保持约 -10575、向下摩擦较小，
+ * 取 -9000 配合 ±6000 积分限幅，使抬头与低头静差均能迅速归零。 */
+#define PITCH_GRAVITY_FF          (-9000.0f)
 
 //yaw speed close-loop PID params, max out and max iout
 //yaw ???? PID??????? PID???????????????
@@ -55,9 +55,9 @@
 
 //pitch gyro angle close-loop PID params, max out and max iout
 //pitch ???? ?????????????? PID??????? PID???????????????
-#define PITCH_GYRO_ABSOLUTE_PID_KP 10.0f   // 降低P值，提高小范围调整的精度
+#define PITCH_GYRO_ABSOLUTE_PID_KP 14.0f   // 提高俯仰刚度，加快旋转靶高低板切换跟踪
 #define PITCH_GYRO_ABSOLUTE_PID_KI 0.0f
-#define PITCH_GYRO_ABSOLUTE_PID_KD 0.2f    // 增加微分项，抑制超调
+#define PITCH_GYRO_ABSOLUTE_PID_KD 0.25f   // 配套增加阻尼抑制超调
 
 #define PITCH_GYRO_ABSOLUTE_PID_MAX_OUT 10.0f
 #define PITCH_GYRO_ABSOLUTE_PID_MAX_IOUT 0.0f

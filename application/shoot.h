@@ -42,7 +42,7 @@
 #define FRIC_RPM_TO_RADPS           0.1047197551196597746f
 #define FRIC_MOTOR1_DIR             1.0f
 #define FRIC_MOTOR2_DIR             -1.0f
-#define FRIC_SPEED_PID_KP           80.0f
+#define FRIC_SPEED_PID_KP           110.0f
 #define FRIC_SPEED_PID_KI           0.5f
 #define FRIC_SPEED_PID_KD           0.0f
 #define FRIC_SPEED_PID_MAX_OUT      8000.0f
@@ -72,7 +72,7 @@
 #define FULL_COUNT                  18
 //�����ٶ�
 #define TRIGGER_SPEED               7.0f
-#define CONTINUE_TRIGGER_SPEED      7.0f
+#define CONTINUE_TRIGGER_SPEED      12.0f
 #define READY_TRIGGER_SPEED         5.0f
 
 #define KEY_OFF_JUGUE_TIME          500
