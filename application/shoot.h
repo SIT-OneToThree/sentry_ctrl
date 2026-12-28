@@ -32,23 +32,23 @@
 
 #define SHOOT_CONTROL_TIME          GIMBAL_CONTROL_TIME
 
-#define SHOOT_FRIC_PWM_ADD_VALUE    100.0f
+#define SHOOT_FRIC_PWM_ADD_VALUE    300.0f
 
 /* Friction wheels: M3508 + C620 on CAN2 (ESC IDs 3/4 by default). */
 #define FRIC_MAX_RPM                5000.0f
 #define FRIC_READY_RPM              (FRIC_MAX_RPM * 0.8333333f)
 /* Below this target the speed loop is disabled and current is zero. */
-#define FRIC_MIN_CONTROL_RPM        100.0f
+#define FRIC_MIN_CONTROL_RPM        50.0f
 #define FRIC_RPM_TO_RADPS           0.1047197551196597746f
 #define FRIC_MOTOR1_DIR             1.0f
 #define FRIC_MOTOR2_DIR             -1.0f
-#define FRIC_SPEED_PID_KP           2000.0f
-#define FRIC_SPEED_PID_KI           2.0f
+#define FRIC_SPEED_PID_KP           80.0f
+#define FRIC_SPEED_PID_KI           0.5f
 #define FRIC_SPEED_PID_KD           0.0f
-#define FRIC_SPEED_PID_MAX_OUT      6000.0f
-#define FRIC_SPEED_PID_MAX_IOUT     2000.0f
-/* Cross-couple the two wheel targets to reduce their speed difference. */
-#define FRIC_SYNC_KP                0.5f
+#define FRIC_SPEED_PID_MAX_OUT      8000.0f
+#define FRIC_SPEED_PID_MAX_IOUT     3000.0f
+/* Cross-couple disabled: independent speed loops avoid mutual drag/oscillation. */
+#define FRIC_SYNC_KP                0.0f
 
 
 //���Ħ���ּ���� �ر�

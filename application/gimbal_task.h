@@ -38,6 +38,9 @@
 #define PITCH_SPEED_PID_KD        100.0f   // 增加微分项，抑制超调
 #define PITCH_SPEED_PID_MAX_OUT   30000.0f
 #define PITCH_SPEED_PID_MAX_IOUT  3000.0f  // 降低积分限幅
+/* Pitch 重力前馈：枪管前重，水平(absolute_angle=0)实测保持电压约 -10575 码，
+ * 负号为抬头对抗重力方向；叠加 PITCH_GRAVITY_FF * cos(absolute_angle) 消除低头静差。 */
+#define PITCH_GRAVITY_FF          (-10000.0f)
 
 //yaw speed close-loop PID params, max out and max iout
 //yaw ???? PID??????? PID???????????????
@@ -61,9 +64,9 @@
 
 //yaw gyro angle close-loop PID params, max out and max iout
 //yaw ???? ?????????????? PID??????? PID???????????????
-#define YAW_GYRO_ABSOLUTE_PID_KP        5.0f  // 适度提高位置刚度，减小自转扰动的稳态偏移
+#define YAW_GYRO_ABSOLUTE_PID_KP        9.5f  // 临界阻尼甜点：兼顾快速响应与低滞后
 #define YAW_GYRO_ABSOLUTE_PID_KI        0.f
-#define YAW_GYRO_ABSOLUTE_PID_KD        0.1f  // 内层速度环已提供主要阻尼，外层只做轻微角速度阻尼
+#define YAW_GYRO_ABSOLUTE_PID_KD        0.45f // 临界阻尼外环速度阻尼，抑制阶跃与换板超调
 #define YAW_GYRO_ABSOLUTE_PID_MAX_OUT   12.0f
 #define YAW_GYRO_ABSOLUTE_PID_MAX_IOUT  0.0f
 

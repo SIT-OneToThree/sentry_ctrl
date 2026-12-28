@@ -129,6 +129,20 @@ static void shoot_fric_update(void)
     fp32 fwd_rpm[2];
     uint8_t both_online;
 
+    if (shoot_control.shoot_mode == SHOOT_STOP)
+    {
+        for (uint8_t i = 0; i < 2; i++)
+        {
+            PID_clear(&shoot_control.fric_speed_pid[i]);
+            shoot_control.fric_current[i] = 0;
+            shoot_control.fric_target_rpm[i] = 0.0f;
+        }
+        shoot_control.fric1_ramp.out = (fp32)FRIC_OFF;
+        shoot_control.fric2_ramp.out = (fp32)FRIC_OFF;
+        CAN_cmd_friction(0, 0);
+        return;
+    }
+
     target_rpm[0] = shoot_fric_target_rpm(shoot_control.fric1_ramp.out);
     target_rpm[1] = shoot_fric_target_rpm(shoot_control.fric2_ramp.out);
     shoot_control.fric_target_rpm[0] = target_rpm[0];
