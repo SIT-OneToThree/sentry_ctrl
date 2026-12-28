@@ -676,7 +676,8 @@ static void trigger_motor_turn_back(void)
     }
     else
     {
-        shoot_control.speed_set = -shoot_control.trigger_speed_set;
+        fp32 rev_spd = (shoot_control.trigger_speed_set > 10.0f) ? 10.0f : shoot_control.trigger_speed_set;
+        shoot_control.speed_set = -rev_spd;
     }
 
     if(fabs(shoot_control.speed) < BLOCK_TRIGGER_SPEED && shoot_control.block_time < BLOCK_TIME)

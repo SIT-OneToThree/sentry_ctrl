@@ -72,7 +72,7 @@
 #define FULL_COUNT                  18
 //�����ٶ�
 #define TRIGGER_SPEED               7.0f
-#define CONTINUE_TRIGGER_SPEED      12.0f
+#define CONTINUE_TRIGGER_SPEED      20.0f
 #define READY_TRIGGER_SPEED         5.0f
 
 #define KEY_OFF_JUGUE_TIME          500
@@ -93,17 +93,17 @@
 #define TRIGGER_ANGLE_PID_KI        0.5f
 #define TRIGGER_ANGLE_PID_KD        0.0f
 
-/* trigger current limit: C610 10000 = 10 A, 3500 = 3.5 A */
-#define TRIGGER_CURRENT_LIMIT       3500.0f
+/* trigger current limit: C610 10000 = 10 A, 5000 = 5.0 A */
+#define TRIGGER_CURRENT_LIMIT       5000.0f
 
-#define TRIGGER_BULLET_PID_MAX_OUT  3500.0f
-#define TRIGGER_BULLET_PID_MAX_IOUT 3200.0f
+#define TRIGGER_BULLET_PID_MAX_OUT  5000.0f
+#define TRIGGER_BULLET_PID_MAX_IOUT 4000.0f
 
-#define TRIGGER_READY_PID_MAX_OUT   3500.0f
-#define TRIGGER_READY_PID_MAX_IOUT  3200.0f
+#define TRIGGER_READY_PID_MAX_OUT   5000.0f
+#define TRIGGER_READY_PID_MAX_IOUT  4000.0f
 
 /* current stall: current above threshold + low speed -> turn back */
-#define TRIGGER_BLOCK_CURRENT       3000
+#define TRIGGER_BLOCK_CURRENT       4200
 #define TRIGGER_BLOCK_CURRENT_TIME  300
 
 
