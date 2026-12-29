@@ -34,21 +34,35 @@
 
 #define SHOOT_FRIC_PWM_ADD_VALUE    300.0f
 
-/* Friction wheels: M3508 + C620 on CAN2 (ESC IDs 3/4 by default). */
+/* Friction wheels: M3508 + C620 on CAN2 (ESC IDs 3/4), 1 kHz rpm-domain PI + boost. */
 #define FRIC_MAX_RPM                5000.0f
-#define FRIC_READY_RPM              (FRIC_MAX_RPM * 0.8333333f)
-/* Below this target the speed loop is disabled and current is zero. */
+#define FRIC_BREAKAWAY_RPM          800.0f    /* soft FOC breakaway zone */
+#define FRIC_BREAKAWAY_ACCEL_RPMS   4000.0f   /* 0 -> 800 rpm in 0.20 s (no cold stall) */
+#define FRIC_BREAKAWAY_CMD_MAX      4500.0f   /* cap standstill breakaway current ~5.5 A */
+#define FRIC_RAMP_ACCEL_RPMS        10000.0f  /* 800 -> 5000 rpm in 0.42 s (total ~0.62 s) */
+#define FRIC_READY_RPM              (FRIC_MAX_RPM * 0.5f)
+#define FRIC_READY_ERR_RPM          400.0f    /* |target-rpm| & |L-R| <= 400 rpm */
+#define FRIC_READY_HOLD_MS          35U       /* hold 35 ms before permitting trigger */
+#define FRIC_DROP_REVOKE_RATIO      0.5f      /* revoke trigger if < 50% target (2500 rpm) */
+#define FRIC_OVER_SPEED_RPM         8500.0f
+#define FRIC_OVER_TEMP_C            60U
 #define FRIC_MIN_CONTROL_RPM        50.0f
 #define FRIC_RPM_TO_RADPS           0.1047197551196597746f
 #define FRIC_MOTOR1_DIR             1.0f
 #define FRIC_MOTOR2_DIR             -1.0f
-#define FRIC_SPEED_PID_KP           110.0f
-#define FRIC_SPEED_PID_KI           0.5f
-#define FRIC_SPEED_PID_KD           0.0f
-#define FRIC_SPEED_PID_MAX_OUT      8000.0f
-#define FRIC_SPEED_PID_MAX_IOUT     3000.0f
-/* Cross-couple disabled: independent speed loops avoid mutual drag/oscillation. */
-#define FRIC_SYNC_KP                0.0f
+/* rpm-domain PI: counts/rpm and counts/(rpm*s) with clamping anti-windup */
+#define FRIC_PI_KP                  3.0f
+#define FRIC_PI_KI                  18.0f
+#define FRIC_CMD_MAX                16000.0f
+#define FRIC_SYNC_FF_KP             0.45f     /* current ff: sign * 0.45 * (other - self) */
+#define FRIC_SYNC_FF_MAX            2500.0f
+/* Shot speed-drop feedforward boost */
+#define FRIC_ACCEL_TAU_MS           4.0f
+#define FRIC_DROP_ACCEL_THRESH      3000.0f   /* rpm/s deceleration trigger */
+#define FRIC_BOOST_GAIN             0.06f     /* counts / (rpm/s) */
+#define FRIC_BOOST_MAX              600.0f    /* counts (trimmed to prevent 4500rpm overshoot) */
+#define FRIC_BOOST_MAX_MS           6U        /* match ~4-6 ms bullet dwell in wheels */
+#define SHOOT_FEEDBACK_TIMEOUT_MS   15U       /* 15 ms CAN feedback timeout */
 
 
 //���Ħ���ּ���� �ر�
@@ -93,21 +107,37 @@
 #define TRIGGER_ANGLE_PID_KI        0.5f
 #define TRIGGER_ANGLE_PID_KD        0.0f
 
-/* trigger current limit: C610 10000 = 10 A, 5000 = 5.0 A */
-#define TRIGGER_CURRENT_LIMIT       5000.0f
+/* Trigger M2006 + C610 (36:1): 1 kHz rotor-rpm PI + unjam + stop-brake pullback */
+#define TRIGGER_TARGET_RPM          4500.0f   /* dial 125 rpm (~16.7 rps for 8-slot) */
+#define TRIGGER_REVERSE_MANUAL_RPM  (-1400.0f)
+#define TRIGGER_RAMP_ACCEL_RPMS     60000.0f  /* 0 -> 3600 rpm in 60 ms */
+#define TRIGGER_PI_KP               12.0f     /* counts / rpm */
+#define TRIGGER_PI_KI               120.0f    /* counts / (rpm*s) */
+#define TRIGGER_CURRENT_LIMIT       10000.0f  /* full C610 10 A torque */
+#define TRIGGER_OVER_SPEED_RPM      5500.0f
 
-#define TRIGGER_BULLET_PID_MAX_OUT  5000.0f
-#define TRIGGER_BULLET_PID_MAX_IOUT 4000.0f
+/* Auto-unjam policy */
+#define TRIGGER_JAM_RPM             120.0f
+#define TRIGGER_JAM_CMD             8500.0f
+#define TRIGGER_JAM_TIME_MS         250U
+#define TRIGGER_UNJAM_RPM           (-3600.0f)
+#define TRIGGER_UNJAM_TIME_MS       220U
+#define TRIGGER_UNJAM_MAX_RETRY     8U
+#define TRIGGER_UNJAM_RECOVER_RPM   500.0f
 
-#define TRIGGER_READY_PID_MAX_OUT   5000.0f
-#define TRIGGER_READY_PID_MAX_IOUT  4000.0f
+/* Stop-fire active brake & 35 deg pullback + zero-speed stiff damping */
+#define TRIGGER_BRAKE_TIME_MS       35U
+#define TRIGGER_BRAKE_RPM           (-1800.0f)
+#define TRIGGER_BRAKE_KP            15.0f
+#define TRIGGER_HOLD_DAMP_KP        14.0f
+#define TRIGGER_HOLD_DEADBAND_RPM   5.0f
 
-/* current stall: current above threshold + low speed -> turn back */
-#define TRIGGER_BLOCK_CURRENT       4200
-#define TRIGGER_BLOCK_CURRENT_TIME  300
+#define TRIGGER_BULLET_PID_MAX_OUT  TRIGGER_CURRENT_LIMIT
+#define TRIGGER_BULLET_PID_MAX_IOUT TRIGGER_CURRENT_LIMIT
+#define TRIGGER_READY_PID_MAX_OUT   TRIGGER_CURRENT_LIMIT
+#define TRIGGER_READY_PID_MAX_IOUT  TRIGGER_CURRENT_LIMIT
 
-
-#define SHOOT_HEAT_REMAIN_VALUE     80
+#define SHOOT_HEAT_REMAIN_VALUE     20
 
 typedef enum
 {
@@ -164,6 +194,27 @@ typedef struct
     int16_t fric_current[2];
     fp32 fric_target_rpm[2];
     uint8_t fric_was_offline;
+    /* New rpm-domain friction wheel PI + drop-boost + readiness states */
+    fp32 fric_ramp_rpm;
+    fp32 fric_iout[2];
+    fp32 fric_last_fwd_rpm[2];
+    fp32 fric_accel_filt[2];
+    uint16_t fric_boost_ms[2];
+    uint8_t fric_boost_latched[2];
+    uint16_t fric_ready_ms;
+    uint8_t fric_ready;
+    uint8_t fric_fault;
+    /* New rotor-rpm trigger PI + unjam + stop-brake pullback states */
+    fp32 trigger_target_rpm;
+    fp32 trigger_ramp_rpm;
+    fp32 trigger_iout;
+    int16_t trigger_last_cmd;
+    uint16_t trigger_jam_ms;
+    uint16_t trigger_unjam_ms;
+    uint8_t trigger_unjam_retry;
+    uint8_t trigger_jam_locked;
+    uint16_t trigger_brake_ms;
+    uint8_t trigger_was_firing;
 } shoot_control_t;
 
 //�����������̨ʹ��ͬһ��can��id��Ҳ�����������̨������ִ��?

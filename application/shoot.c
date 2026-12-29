@@ -54,42 +54,48 @@ static void shoot_set_mode(uint8_t vision_active, uint8_t vision_fire, uint8_t v
   * @retval         void
   */
 static void shoot_feedback_update(void);
-
-/**
-  * @brief          ??????????
-  * @param[in]      void
-  * @retval         void
-  */
-static void trigger_motor_turn_back(void);
-
-/**
-  * @brief          ????????????????????????????????
-  * @param[in]      void
-  * @retval         void
-  */
-static void shoot_bullet_control(void);
 static void shoot_fric_pid_init(void);
+static void shoot_fric_reset_state(void);
 static void shoot_fric_update(void);
 static uint8_t shoot_fric_is_ready(void);
-static fp32 shoot_fric_target_rpm(fp32 ramp_out);
+static uint8_t shoot_motor_is_offline(uint8_t toe);
+static void shoot_trigger_reset_state(void);
+static int16_t shoot_trigger_update(void);
+static fp32 shoot_pi_step(fp32 err, fp32 kp, fp32 ki, fp32 dt, fp32 ff, fp32 max_out, fp32 *iout);
 
 
 
 shoot_control_t shoot_control;
 
-static fp32 shoot_fric_target_rpm(fp32 ramp_out)
+static fp32 shoot_pi_step(fp32 err, fp32 kp, fp32 ki, fp32 dt, fp32 ff, fp32 max_out, fp32 *iout)
 {
-    const fp32 span = (fp32)(FRIC_DOWN - FRIC_OFF);
-    fp32 rpm = (ramp_out - (fp32)FRIC_OFF) * (FRIC_MAX_RPM / span);
-    if (rpm < 0.0f)
+    fp32 p_out = kp * err;
+    fp32 i_next = fp32_constrain((*iout) + ki * dt * err, -max_out, max_out);
+    fp32 raw_out = p_out + i_next + ff;
+    /* Clamping anti-windup: freeze integral when saturated and error pushes deeper into saturation. */
+    if (!((raw_out >= max_out && err > 0.0f) || (raw_out <= -max_out && err < 0.0f)))
     {
-        rpm = 0.0f;
+        *iout = i_next;
     }
-    if (rpm > FRIC_MAX_RPM)
+    return fp32_constrain(p_out + (*iout) + ff, -max_out, max_out);
+}
+
+static uint8_t shoot_motor_is_offline(uint8_t toe)
+{
+    const error_t *err_list = get_error_list_point();
+    uint32_t now_tick = xTaskGetTickCount();
+    int32_t elapsed;
+
+    if (toe_is_error(toe))
     {
-        rpm = FRIC_MAX_RPM;
+        return 1U;
     }
-    return rpm;
+    elapsed = (int32_t)(now_tick - err_list[toe].new_time);
+    if (elapsed > (int32_t)SHOOT_FEEDBACK_TIMEOUT_MS)
+    {
+        return 1U;
+    }
+    return 0U;
 }
 
 static uint8_t shoot_fric_is_ready(void)
@@ -98,115 +104,415 @@ static uint8_t shoot_fric_is_ready(void)
     const motor_measure_t *m2 = get_friction_motor_measure_point(1);
     fp32 s1;
     fp32 s2;
+    fp32 drop_limit;
 
-    if (toe_is_error(FRIC_MOTOR1_TOE) || toe_is_error(FRIC_MOTOR2_TOE))
+    if (shoot_control.shoot_mode == SHOOT_STOP || shoot_control.fric_fault)
     {
-        return 0;
+        return 0U;
     }
-    if (shoot_control.fric1_ramp.out < 1500.0f || shoot_control.fric2_ramp.out < 1500.0f)
+    if (shoot_motor_is_offline(FRIC_MOTOR1_TOE) || shoot_motor_is_offline(FRIC_MOTOR2_TOE))
     {
-        return 0;
+        return 0U;
+    }
+    if (m1->temperate >= FRIC_OVER_TEMP_C || m2->temperate >= FRIC_OVER_TEMP_C)
+    {
+        return 0U;
+    }
+    if (fabsf((fp32)m1->speed_rpm) > FRIC_OVER_SPEED_RPM ||
+        fabsf((fp32)m2->speed_rpm) > FRIC_OVER_SPEED_RPM)
+    {
+        return 0U;
     }
     s1 = (fp32)m1->speed_rpm * FRIC_MOTOR1_DIR;
     s2 = (fp32)m2->speed_rpm * FRIC_MOTOR2_DIR;
-    return (s1 >= FRIC_READY_RPM && s2 >= FRIC_READY_RPM) ? 1 : 0;
+    drop_limit = FRIC_MAX_RPM * FRIC_DROP_REVOKE_RATIO;
+    if (s1 < drop_limit || s2 < drop_limit)
+    {
+        return 0U;
+    }
+    return shoot_control.fric_ready;
+}
+
+static void shoot_fric_reset_state(void)
+{
+    for (uint8_t i = 0; i < 2; i++)
+    {
+        PID_clear(&shoot_control.fric_speed_pid[i]);
+        shoot_control.fric_current[i] = 0;
+        shoot_control.fric_target_rpm[i] = 0.0f;
+        shoot_control.fric_iout[i] = 0.0f;
+        shoot_control.fric_last_fwd_rpm[i] = 0.0f;
+        shoot_control.fric_accel_filt[i] = 0.0f;
+        shoot_control.fric_boost_ms[i] = 0U;
+        shoot_control.fric_boost_latched[i] = 0U;
+    }
+    shoot_control.fric_ramp_rpm = 0.0f;
+    shoot_control.fric_ready_ms = 0U;
+    shoot_control.fric_ready = 0U;
+    shoot_control.fric_fault = 0U;
+    shoot_control.fric1_ramp.out = (fp32)FRIC_OFF;
+    shoot_control.fric2_ramp.out = (fp32)FRIC_OFF;
+    shoot_control.fric_pwm1 = FRIC_OFF;
+    shoot_control.fric_pwm2 = FRIC_OFF;
 }
 
 static void shoot_fric_pid_init(void)
 {
-    const static fp32 fric_speed_pid[3] = {FRIC_SPEED_PID_KP, FRIC_SPEED_PID_KI, FRIC_SPEED_PID_KD};
+    const static fp32 fric_speed_pid[3] = {FRIC_PI_KP, FRIC_PI_KI, 0.0f};
     PID_init(&shoot_control.fric_speed_pid[0], PID_POSITION, fric_speed_pid,
-             FRIC_SPEED_PID_MAX_OUT, FRIC_SPEED_PID_MAX_IOUT);
+             FRIC_CMD_MAX, FRIC_CMD_MAX);
     PID_init(&shoot_control.fric_speed_pid[1], PID_POSITION, fric_speed_pid,
-             FRIC_SPEED_PID_MAX_OUT, FRIC_SPEED_PID_MAX_IOUT);
-    shoot_control.fric_current[0] = 0;
-    shoot_control.fric_current[1] = 0;
+             FRIC_CMD_MAX, FRIC_CMD_MAX);
+    shoot_fric_reset_state();
 }
 
 static void shoot_fric_update(void)
 {
-    fp32 target_rpm[2];
+    const fp32 dt = (fp32)SHOOT_CONTROL_TIME * 0.001f;
+    const fp32 accel_alpha = (fp32)SHOOT_CONTROL_TIME / (FRIC_ACCEL_TAU_MS + (fp32)SHOOT_CONTROL_TIME);
+    const motor_measure_t *m[2];
     fp32 fwd_rpm[2];
-    uint8_t both_online;
+    uint8_t offline[2];
+    uint8_t any_fault = 0U;
 
     if (shoot_control.shoot_mode == SHOOT_STOP)
     {
-        for (uint8_t i = 0; i < 2; i++)
-        {
-            PID_clear(&shoot_control.fric_speed_pid[i]);
-            shoot_control.fric_current[i] = 0;
-            shoot_control.fric_target_rpm[i] = 0.0f;
-        }
-        shoot_control.fric1_ramp.out = (fp32)FRIC_OFF;
-        shoot_control.fric2_ramp.out = (fp32)FRIC_OFF;
+        shoot_fric_reset_state();
         CAN_cmd_friction(0, 0);
         return;
     }
 
-    target_rpm[0] = shoot_fric_target_rpm(shoot_control.fric1_ramp.out);
-    target_rpm[1] = shoot_fric_target_rpm(shoot_control.fric2_ramp.out);
-    shoot_control.fric_target_rpm[0] = target_rpm[0];
-    shoot_control.fric_target_rpm[1] = target_rpm[1];
-
-    both_online = (!toe_is_error(FRIC_MOTOR1_TOE) && !toe_is_error(FRIC_MOTOR2_TOE));
-    fwd_rpm[0] = (fp32)get_friction_motor_measure_point(0)->speed_rpm * FRIC_MOTOR1_DIR;
-    fwd_rpm[1] = (fp32)get_friction_motor_measure_point(1)->speed_rpm * FRIC_MOTOR2_DIR;
+    m[0] = get_friction_motor_measure_point(0);
+    m[1] = get_friction_motor_measure_point(1);
+    offline[0] = shoot_motor_is_offline(FRIC_MOTOR1_TOE);
+    offline[1] = shoot_motor_is_offline(FRIC_MOTOR2_TOE);
+    fwd_rpm[0] = (fp32)m[0]->speed_rpm * FRIC_MOTOR1_DIR;
+    fwd_rpm[1] = (fp32)m[1]->speed_rpm * FRIC_MOTOR2_DIR;
 
     for (uint8_t i = 0; i < 2; i++)
     {
-        uint8_t toe = (i == 0) ? FRIC_MOTOR1_TOE : FRIC_MOTOR2_TOE;
-        fp32 dir;
-        fp32 set_rpm;
-        fp32 set;
-        fp32 fdb;
-        fp32 out;
-
-        if (toe_is_error(toe))
+        if (offline[i] ||
+            m[i]->temperate >= FRIC_OVER_TEMP_C ||
+            fabsf((fp32)m[i]->speed_rpm) > FRIC_OVER_SPEED_RPM)
         {
-            PID_clear(&shoot_control.fric_speed_pid[i]);
-            shoot_control.fric_current[i] = 0;
-            continue;
+            any_fault = 1U;
         }
-
-        /* Disable the speed loop near zero to avoid low-speed limit cycles. */
-        if (target_rpm[i] < FRIC_MIN_CONTROL_RPM)
-        {
-            PID_clear(&shoot_control.fric_speed_pid[i]);
-            shoot_control.fric_current[i] = 0;
-            continue;
-        }
-
-        dir = (i == 0) ? FRIC_MOTOR1_DIR : FRIC_MOTOR2_DIR;
-        set_rpm = target_rpm[i];
-        if (both_online)
-        {
-            set_rpm += FRIC_SYNC_KP * (fwd_rpm[1 - i] - fwd_rpm[i]);
-            if (set_rpm < 0.0f)
-            {
-                set_rpm = 0.0f;
-            }
-            if (set_rpm > FRIC_MAX_RPM)
-            {
-                set_rpm = FRIC_MAX_RPM;
-            }
-        }
-        shoot_control.fric_target_rpm[i] = set_rpm;
-        set = set_rpm * FRIC_RPM_TO_RADPS;
-        fdb = fwd_rpm[i] * FRIC_RPM_TO_RADPS;
-        PID_calc(&shoot_control.fric_speed_pid[i], fdb, set);
-        out = shoot_control.fric_speed_pid[i].out * dir;
-        if (out > FRIC_SPEED_PID_MAX_OUT)
-        {
-            out = FRIC_SPEED_PID_MAX_OUT;
-        }
-        if (out < -FRIC_SPEED_PID_MAX_OUT)
-        {
-            out = -FRIC_SPEED_PID_MAX_OUT;
-        }
-        shoot_control.fric_current[i] = (int16_t)out;
     }
 
+    if (any_fault)
+    {
+        shoot_control.fric_fault = 1U;
+        shoot_control.fric_ready = 0U;
+        shoot_control.fric_ready_ms = 0U;
+        for (uint8_t i = 0; i < 2; i++)
+        {
+            shoot_control.fric_iout[i] = 0.0f;
+            shoot_control.fric_boost_ms[i] = 0U;
+            shoot_control.fric_boost_latched[i] = 0U;
+            shoot_control.fric_current[i] = 0;
+        }
+        CAN_cmd_friction(0, 0);
+        return;
+    }
+
+    shoot_control.fric_fault = 0U;
+
+    /* Two-stage startup ramp: soft FOC breakaway (0->800 rpm @ 4000 rpm/s) then 10000 rpm/s (~0.62s total) */
+    {
+        fp32 accel = (shoot_control.fric_ramp_rpm < FRIC_BREAKAWAY_RPM)
+                         ? FRIC_BREAKAWAY_ACCEL_RPMS
+                         : FRIC_RAMP_ACCEL_RPMS;
+        shoot_control.fric_ramp_rpm += accel * dt;
+    }
+    if (shoot_control.fric_ramp_rpm > FRIC_MAX_RPM)
+    {
+        shoot_control.fric_ramp_rpm = FRIC_MAX_RPM;
+    }
+    shoot_control.fric_target_rpm[0] = shoot_control.fric_ramp_rpm;
+    shoot_control.fric_target_rpm[1] = shoot_control.fric_ramp_rpm;
+
+    /* Update readiness state: ramp complete & errors/diff <= 400 rpm for 35 ms; revoke below 50%. */
+    {
+        fp32 drop_limit = FRIC_MAX_RPM * FRIC_DROP_REVOKE_RATIO;
+        if (shoot_control.fric_ready)
+        {
+            if (fwd_rpm[0] < drop_limit || fwd_rpm[1] < drop_limit)
+            {
+                shoot_control.fric_ready = 0U;
+                shoot_control.fric_ready_ms = 0U;
+            }
+        }
+        else
+        {
+            uint8_t in_band = (uint8_t)(
+                (shoot_control.fric_ramp_rpm >= (FRIC_MAX_RPM - 1.0f)) &&
+                (fabsf(FRIC_MAX_RPM - fwd_rpm[0]) <= FRIC_READY_ERR_RPM) &&
+                (fabsf(FRIC_MAX_RPM - fwd_rpm[1]) <= FRIC_READY_ERR_RPM) &&
+                (fabsf(fwd_rpm[0] - fwd_rpm[1]) <= FRIC_READY_ERR_RPM));
+            if (in_band)
+            {
+                if (shoot_control.fric_ready_ms < FRIC_READY_HOLD_MS)
+                {
+                    shoot_control.fric_ready_ms++;
+                }
+                if (shoot_control.fric_ready_ms >= FRIC_READY_HOLD_MS)
+                {
+                    shoot_control.fric_ready = 1U;
+                }
+            }
+            else
+            {
+                shoot_control.fric_ready_ms = 0U;
+            }
+        }
+    }
+
+    for (uint8_t i = 0; i < 2; i++)
+    {
+        fp32 dir = (i == 0) ? FRIC_MOTOR1_DIR : FRIC_MOTOR2_DIR;
+        fp32 raw_accel = (fwd_rpm[i] - shoot_control.fric_last_fwd_rpm[i]) / dt;
+        fp32 sync_ff = 0.0f;
+        fp32 boost_ff = 0.0f;
+        fp32 cmd_limit = (shoot_control.fric_ramp_rpm < FRIC_BREAKAWAY_RPM)
+                             ? FRIC_BREAKAWAY_CMD_MAX
+                             : FRIC_CMD_MAX;
+        fp32 err;
+        fp32 cmd_fwd;
+
+        shoot_control.fric_accel_filt[i] += accel_alpha * (raw_accel - shoot_control.fric_accel_filt[i]);
+        shoot_control.fric_last_fwd_rpm[i] = fwd_rpm[i];
+
+        if (shoot_control.fric_ramp_rpm < FRIC_MIN_CONTROL_RPM)
+        {
+            shoot_control.fric_iout[i] = 0.0f;
+            shoot_control.fric_current[i] = 0;
+            continue;
+        }
+
+        /* Enable sync feedforward only after both wheels break away above 500 rpm */
+        if (fwd_rpm[0] >= 500.0f && fwd_rpm[1] >= 500.0f)
+        {
+            sync_ff = fp32_constrain(FRIC_SYNC_FF_KP * (fwd_rpm[1 - i] - fwd_rpm[i]),
+                                     -FRIC_SYNC_FF_MAX, FRIC_SYNC_FF_MAX);
+        }
+
+        /* Shot-entry speed-drop feedforward boost: only when actual rpm dropped below target - 30 rpm
+         * so overspeed deceleration never self-triggers a positive boost limit cycle! */
+        if (shoot_control.fric_ramp_rpm >= (FRIC_MAX_RPM * 0.8f) &&
+            fwd_rpm[i] < (shoot_control.fric_ramp_rpm - 30.0f) &&
+            shoot_control.fric_accel_filt[i] < -FRIC_DROP_ACCEL_THRESH)
+        {
+            if (!shoot_control.fric_boost_latched[i])
+            {
+                boost_ff = fp32_constrain((-shoot_control.fric_accel_filt[i]) * FRIC_BOOST_GAIN,
+                                          0.0f, FRIC_BOOST_MAX);
+                shoot_control.fric_boost_ms[i]++;
+                if (shoot_control.fric_boost_ms[i] >= FRIC_BOOST_MAX_MS)
+                {
+                    shoot_control.fric_boost_latched[i] = 1U;
+                }
+            }
+        }
+        else
+        {
+            shoot_control.fric_boost_ms[i] = 0U;
+            shoot_control.fric_boost_latched[i] = 0U;
+        }
+
+        err = shoot_control.fric_ramp_rpm - fwd_rpm[i];
+        cmd_fwd = shoot_pi_step(err, FRIC_PI_KP, FRIC_PI_KI, dt,
+                                sync_ff + boost_ff, cmd_limit, &shoot_control.fric_iout[i]);
+        shoot_control.fric_current[i] = (int16_t)(cmd_fwd * dir);
+    }
+
+    shoot_control.fric_pwm1 = (uint16_t)(FRIC_OFF + (shoot_control.fric_ramp_rpm / FRIC_MAX_RPM) * (FRIC_DOWN - FRIC_OFF));
+    shoot_control.fric_pwm2 = shoot_control.fric_pwm1;
     CAN_cmd_friction(shoot_control.fric_current[0], shoot_control.fric_current[1]);
+}
+
+static void shoot_trigger_reset_state(void)
+{
+    shoot_control.trigger_target_rpm = 0.0f;
+    shoot_control.trigger_ramp_rpm = 0.0f;
+    shoot_control.trigger_iout = 0.0f;
+    shoot_control.trigger_last_cmd = 0;
+    shoot_control.trigger_jam_ms = 0U;
+    shoot_control.trigger_unjam_ms = 0U;
+    shoot_control.trigger_unjam_retry = 0U;
+    shoot_control.trigger_jam_locked = 0U;
+    shoot_control.trigger_brake_ms = 0U;
+    shoot_control.trigger_was_firing = 0U;
+    shoot_control.given_current = 0;
+}
+
+static int16_t shoot_trigger_update(void)
+{
+    const fp32 dt = (fp32)SHOOT_CONTROL_TIME * 0.001f;
+    const fp32 rpm = (fp32)shoot_control.shoot_motor_measure->speed_rpm;
+    fp32 cmd = 0.0f;
+
+    if (shoot_control.shoot_mode < SHOOT_READY_BULLET ||
+        shoot_motor_is_offline(TRIGGER_MOTOR_TOE))
+    {
+        shoot_trigger_reset_state();
+        return 0;
+    }
+
+    if (shoot_control.shoot_mode == SHOOT_CONTINUE_BULLET)
+    {
+        if (shoot_control.trigger_target_rpm < 0.0f)
+        {
+            /* Manual reverse (e.g. RMB): direct PI without jam detection or stop pullback */
+            shoot_control.trigger_was_firing = 0U;
+            shoot_control.trigger_brake_ms = 0U;
+            shoot_control.trigger_unjam_ms = 0U;
+            shoot_control.trigger_jam_ms = 0U;
+            shoot_control.trigger_jam_locked = 0U;
+            cmd = shoot_pi_step(shoot_control.trigger_target_rpm - rpm,
+                                TRIGGER_PI_KP, TRIGGER_PI_KI, dt, 0.0f,
+                                TRIGGER_CURRENT_LIMIT, &shoot_control.trigger_iout);
+        }
+        else if (shoot_control.trigger_jam_locked)
+        {
+            /* Exceeded 8 unjam retries: hold stiff zero-speed damping until fire is released */
+            shoot_control.trigger_iout = 0.0f;
+            cmd = (fabsf(rpm) <= TRIGGER_HOLD_DEADBAND_RPM)
+                      ? 0.0f
+                      : fp32_constrain(-TRIGGER_HOLD_DAMP_KP * rpm,
+                                       -TRIGGER_CURRENT_LIMIT, TRIGGER_CURRENT_LIMIT);
+        }
+        else
+        {
+            if (!shoot_control.trigger_was_firing)
+            {
+                shoot_control.trigger_was_firing = 1U;
+                shoot_control.trigger_brake_ms = 0U;
+                shoot_control.trigger_iout = 0.0f;
+                shoot_control.trigger_ramp_rpm = (rpm > 0.0f) ? rpm : 0.0f;
+                if (shoot_control.trigger_ramp_rpm > shoot_control.trigger_target_rpm)
+                {
+                    shoot_control.trigger_ramp_rpm = shoot_control.trigger_target_rpm;
+                }
+            }
+
+            if (shoot_control.trigger_unjam_ms > 0U)
+            {
+                /* Unjam reverse at -3600 rpm for 220 ms */
+                shoot_control.trigger_unjam_ms--;
+                cmd = shoot_pi_step(TRIGGER_UNJAM_RPM - rpm,
+                                    TRIGGER_PI_KP, TRIGGER_PI_KI, dt, 0.0f,
+                                    TRIGGER_CURRENT_LIMIT, &shoot_control.trigger_iout);
+                if (shoot_control.trigger_unjam_ms == 0U)
+                {
+                    shoot_control.trigger_iout = 0.0f;
+                    shoot_control.trigger_ramp_rpm = 0.0f;
+                }
+            }
+            else
+            {
+                /* Normal forward feeding: 60000 rpm/s ramp (0 -> 3600 rpm in 60 ms) */
+                shoot_control.trigger_ramp_rpm += TRIGGER_RAMP_ACCEL_RPMS * dt;
+                if (shoot_control.trigger_ramp_rpm > shoot_control.trigger_target_rpm)
+                {
+                    shoot_control.trigger_ramp_rpm = shoot_control.trigger_target_rpm;
+                }
+
+                if (rpm >= TRIGGER_UNJAM_RECOVER_RPM)
+                {
+                    shoot_control.trigger_unjam_retry = 0U;
+                    shoot_control.trigger_jam_ms = 0U;
+                }
+                else if (fabsf(rpm) < TRIGGER_JAM_RPM &&
+                         fabsf((fp32)shoot_control.trigger_last_cmd) >= TRIGGER_JAM_CMD)
+                {
+                    if (shoot_control.trigger_jam_ms < TRIGGER_JAM_TIME_MS)
+                    {
+                        shoot_control.trigger_jam_ms++;
+                    }
+                    if (shoot_control.trigger_jam_ms >= TRIGGER_JAM_TIME_MS)
+                    {
+                        shoot_control.trigger_jam_ms = 0U;
+                        shoot_control.trigger_iout = 0.0f;
+                        if (shoot_control.trigger_unjam_retry < TRIGGER_UNJAM_MAX_RETRY)
+                        {
+                            shoot_control.trigger_unjam_retry++;
+                            shoot_control.trigger_unjam_ms = TRIGGER_UNJAM_TIME_MS;
+                        }
+                        else
+                        {
+                            shoot_control.trigger_jam_locked = 1U;
+                        }
+                    }
+                }
+                else
+                {
+                    shoot_control.trigger_jam_ms = 0U;
+                }
+
+                if (shoot_control.trigger_unjam_ms > 0U)
+                {
+                    cmd = shoot_pi_step(TRIGGER_UNJAM_RPM - rpm,
+                                        TRIGGER_PI_KP, TRIGGER_PI_KI, dt, 0.0f,
+                                        TRIGGER_CURRENT_LIMIT, &shoot_control.trigger_iout);
+                }
+                else if (shoot_control.trigger_jam_locked)
+                {
+                    cmd = (fabsf(rpm) <= TRIGGER_HOLD_DEADBAND_RPM)
+                              ? 0.0f
+                              : fp32_constrain(-TRIGGER_HOLD_DAMP_KP * rpm,
+                                               -TRIGGER_CURRENT_LIMIT, TRIGGER_CURRENT_LIMIT);
+                }
+                else
+                {
+                    cmd = shoot_pi_step(shoot_control.trigger_ramp_rpm - rpm,
+                                        TRIGGER_PI_KP, TRIGGER_PI_KI, dt, 0.0f,
+                                        TRIGGER_CURRENT_LIMIT, &shoot_control.trigger_iout);
+                }
+            }
+        }
+    }
+    else
+    {
+        /* Stop-firing transition: trigger 35 ms active brake + ~35 deg pullback to relieve feed tension */
+        if (shoot_control.trigger_was_firing)
+        {
+            shoot_control.trigger_was_firing = 0U;
+            shoot_control.trigger_brake_ms = TRIGGER_BRAKE_TIME_MS;
+            shoot_control.trigger_iout = 0.0f;
+            shoot_control.trigger_ramp_rpm = 0.0f;
+            shoot_control.trigger_jam_ms = 0U;
+            shoot_control.trigger_unjam_ms = 0U;
+            shoot_control.trigger_jam_locked = 0U;
+        }
+
+        if (shoot_control.trigger_brake_ms > 0U)
+        {
+            shoot_control.trigger_brake_ms--;
+            cmd = fp32_constrain(TRIGGER_BRAKE_KP * (TRIGGER_BRAKE_RPM - rpm),
+                                 -TRIGGER_CURRENT_LIMIT, TRIGGER_CURRENT_LIMIT);
+        }
+        else if (fabsf(rpm) <= TRIGGER_HOLD_DEADBAND_RPM)
+        {
+            cmd = 0.0f;
+        }
+        else
+        {
+            cmd = fp32_constrain(-TRIGGER_HOLD_DAMP_KP * rpm,
+                                 -TRIGGER_CURRENT_LIMIT, TRIGGER_CURRENT_LIMIT);
+        }
+    }
+
+    /* Overspeed protection (> 5500 rpm rotor): force stiff zero-speed damping */
+    if (fabsf(rpm) > TRIGGER_OVER_SPEED_RPM)
+    {
+        shoot_control.trigger_iout = 0.0f;
+        cmd = fp32_constrain(-TRIGGER_HOLD_DAMP_KP * rpm,
+                             -TRIGGER_CURRENT_LIMIT, TRIGGER_CURRENT_LIMIT);
+    }
+
+    shoot_control.trigger_last_cmd = (int16_t)cmd;
+    shoot_control.given_current = (int16_t)cmd;
+    return shoot_control.given_current;
 }
 
 
@@ -245,6 +551,7 @@ void shoot_init(void)
     shoot_control.trigger_motor_was_offline = 0;
     shoot_control.fric_need_restart = 0;
     shoot_fric_pid_init();
+    shoot_trigger_reset_state();
     shoot_control.fric_was_offline = 0;
     shoot_control.fric_target_rpm[0] = 0.0f;
     shoot_control.fric_target_rpm[1] = 0.0f;
@@ -313,85 +620,25 @@ int16_t shoot_control_loop(void)
         shoot_control.fric_was_offline = fric_is_offline;
     }
 
-    // 如果需要重启摩擦轮，重置 ramp 到初始状态
+    // 如果需要重启摩擦轮，重置状态到初始停机
     if (shoot_control.fric_need_restart)
     {
-        ramp_init(&shoot_control.fric1_ramp, SHOOT_CONTROL_TIME * 0.001f, FRIC_DOWN, FRIC_OFF);
-        ramp_init(&shoot_control.fric2_ramp, SHOOT_CONTROL_TIME * 0.001f, FRIC_DOWN, FRIC_OFF);
+        shoot_fric_reset_state();
+        shoot_trigger_reset_state();
         shoot_control.fric_need_restart = 0;
     }
 
-
     if (shoot_control.shoot_mode == SHOOT_STOP)
     {
-        //??????????????
-        shoot_control.speed_set = 0.0f;
-    }
-    else if (shoot_control.shoot_mode == SHOOT_READY_FRIC)
-    {
-        //??????????????
-        shoot_control.speed_set = 0.0f;
-    }
-    else if(shoot_control.shoot_mode ==SHOOT_READY_BULLET)
-    {
-        shoot_control.trigger_speed_set = 0.0f;
-        shoot_control.speed_set = 0.0f;
-        shoot_control.trigger_motor_pid.max_out = TRIGGER_READY_PID_MAX_OUT;
-        shoot_control.trigger_motor_pid.max_iout = TRIGGER_READY_PID_MAX_IOUT;
-    }
-    else if (shoot_control.shoot_mode == SHOOT_READY)
-    {
-        //??????????????
-         shoot_control.speed_set = 0.0f;
-    }
-    else if (shoot_control.shoot_mode == SHOOT_BULLET)
-    {
-        shoot_control.trigger_motor_pid.max_out = TRIGGER_BULLET_PID_MAX_OUT;
-        shoot_control.trigger_motor_pid.max_iout = TRIGGER_BULLET_PID_MAX_IOUT;
-        shoot_bullet_control();
-    }
-    else if (shoot_control.shoot_mode == SHOOT_CONTINUE_BULLET)
-    {
-        trigger_motor_turn_back();
-    }
-    else if(shoot_control.shoot_mode == SHOOT_DONE)
-    {
-        shoot_control.speed_set = 0.0f;
-    }
-
-    if(shoot_control.shoot_mode == SHOOT_STOP)
-    {
         shoot_laser_off();
-        shoot_control.given_current = 0;
-        //?????????????????????????????????????????????????
-        ramp_calc(&shoot_control.fric1_ramp, -SHOOT_FRIC_PWM_ADD_VALUE);
-        ramp_calc(&shoot_control.fric2_ramp, -SHOOT_FRIC_PWM_ADD_VALUE);
     }
     else
     {
-        shoot_laser_on(); //??????
-        //??????????PID
-        PID_calc(&shoot_control.trigger_motor_pid, shoot_control.speed, shoot_control.speed_set);
-        shoot_control.given_current = (int16_t)(shoot_control.trigger_motor_pid.out);
-        /* 硬限流：任何模式下都不允许超过 3.5 A（±3500 码） */
-        if (shoot_control.given_current > (int16_t)TRIGGER_CURRENT_LIMIT)
-            shoot_control.given_current = (int16_t)TRIGGER_CURRENT_LIMIT;
-        else if (shoot_control.given_current < -(int16_t)TRIGGER_CURRENT_LIMIT)
-            shoot_control.given_current = -(int16_t)TRIGGER_CURRENT_LIMIT;
-        if(shoot_control.shoot_mode < SHOOT_READY_BULLET)
-        {
-            shoot_control.given_current = 0;
-        }
-        //?????????????????????????????????????????????????
-        ramp_calc(&shoot_control.fric1_ramp, SHOOT_FRIC_PWM_ADD_VALUE);
-        ramp_calc(&shoot_control.fric2_ramp, SHOOT_FRIC_PWM_ADD_VALUE);
-
+        shoot_laser_on();
     }
 
-    shoot_control.fric_pwm1 = (uint16_t)(shoot_control.fric1_ramp.out);
-    shoot_control.fric_pwm2 = (uint16_t)(shoot_control.fric2_ramp.out);
     shoot_fric_update();
-    return shoot_control.given_current;
+    return shoot_trigger_update();
 }
 
 /**
@@ -489,15 +736,12 @@ static void shoot_set_mode(uint8_t vision_active, uint8_t vision_fire, uint8_t v
             if (fric_ready && vision_fire && vision_fric_on)
             {
                 shoot_control.shoot_mode = SHOOT_CONTINUE_BULLET;
-                shoot_control.trigger_speed_set = CONTINUE_TRIGGER_SPEED;
+                shoot_control.trigger_target_rpm = TRIGGER_TARGET_RPM;
             }
             else if (shoot_control.shoot_mode == SHOOT_CONTINUE_BULLET)
             {
                 shoot_control.shoot_mode = SHOOT_READY_BULLET;
-                shoot_control.block_time = 0;
-                shoot_control.reverse_time = 0;
-                shoot_control.current_block_time = 0;
-                shoot_control.trigger_speed_set = CONTINUE_TRIGGER_SPEED;
+                shoot_control.trigger_target_rpm = 0.0f;
             }
         }
         else
@@ -506,22 +750,19 @@ static void shoot_set_mode(uint8_t vision_active, uint8_t vision_fire, uint8_t v
             if (fric_ready && shoot_control.press_r)
             {
                 shoot_control.shoot_mode = SHOOT_CONTINUE_BULLET;
-                shoot_control.trigger_speed_set = -4.0f;  // 反转速度
+                shoot_control.trigger_target_rpm = TRIGGER_REVERSE_MANUAL_RPM;
             }
             // 鼠标左键按下 或 右拨杆上拨，且摩擦轮就绪，拨弹轮转动（连发模式）
             else if (fric_ready && (shoot_control.press_l || switch_is_up(rc_s)))
             {
                 shoot_control.shoot_mode = SHOOT_CONTINUE_BULLET;
-                shoot_control.trigger_speed_set = CONTINUE_TRIGGER_SPEED;  // 正转速度
+                shoot_control.trigger_target_rpm = TRIGGER_TARGET_RPM;
             }
             // 停止拨弹
             else if (shoot_control.shoot_mode == SHOOT_CONTINUE_BULLET)
             {
                 shoot_control.shoot_mode = SHOOT_READY_BULLET;
-                shoot_control.block_time = 0;
-                shoot_control.reverse_time = 0;
-                shoot_control.current_block_time = 0;
-                shoot_control.trigger_speed_set = CONTINUE_TRIGGER_SPEED;  // 重置为正数
+                shoot_control.trigger_target_rpm = 0.0f;
             }
         }
     }
@@ -644,86 +885,4 @@ static void shoot_feedback_update(void)
 
 }
 
-static void trigger_motor_turn_back(void)
-{
-    // 如果是手动设置的反转速度（负值），直接使用，不应用卡弹检测逻辑
-    if (shoot_control.trigger_speed_set < 0)
-    {
-        shoot_control.speed_set = shoot_control.trigger_speed_set;
-        return;
-    }
-
-    // 电流堵转判据：电流持续超过阈值 且 转速仍然很低 -> 判定堵弹，直接进入反转
-    if (shoot_control.speed < BLOCK_TRIGGER_SPEED &&
-        shoot_control.shoot_motor_measure->given_current > TRIGGER_BLOCK_CURRENT)
-    {
-        if (shoot_control.current_block_time < TRIGGER_BLOCK_CURRENT_TIME)
-            shoot_control.current_block_time++;
-    }
-    else
-    {
-        shoot_control.current_block_time = 0;
-    }
-    if (shoot_control.current_block_time >= TRIGGER_BLOCK_CURRENT_TIME)
-    {
-        shoot_control.block_time = BLOCK_TIME;   // 直接进入反转
-        shoot_control.current_block_time = 0;
-    }
-
-    if( shoot_control.block_time < BLOCK_TIME)
-    {
-        shoot_control.speed_set = shoot_control.trigger_speed_set;
-    }
-    else
-    {
-        fp32 rev_spd = (shoot_control.trigger_speed_set > 10.0f) ? 10.0f : shoot_control.trigger_speed_set;
-        shoot_control.speed_set = -rev_spd;
-    }
-
-    if(fabs(shoot_control.speed) < BLOCK_TRIGGER_SPEED && shoot_control.block_time < BLOCK_TIME)
-    {
-        shoot_control.block_time++;
-        shoot_control.reverse_time = 0;
-    }
-    else if (shoot_control.block_time == BLOCK_TIME && shoot_control.reverse_time < REVERSE_TIME)
-    {
-        shoot_control.reverse_time++;
-    }
-    else
-    {
-        shoot_control.block_time = 0;
-    }
-}
-
-/**
-  * @brief          ????????????????????????????????
-  * @param[in]      void
-  * @retval         void
-  */
-static void shoot_bullet_control(void)
-{
-
-    //??????? 1/4PI????
-    if (shoot_control.move_flag == 0)
-    {
-        shoot_control.set_angle = rad_format(shoot_control.angle + PI_TEN);
-        shoot_control.move_flag = 1;
-    }
-    if(shoot_control.key == SWITCH_TRIGGER_OFF)
-    {
-
-        shoot_control.shoot_mode = SHOOT_DONE;
-    }
-    //??????????
-    if (rad_format(shoot_control.set_angle - shoot_control.angle) > 0.05f)
-    {
-        //?????????????????
-        shoot_control.trigger_speed_set = TRIGGER_SPEED;
-        trigger_motor_turn_back();
-    }
-    else
-    {
-        shoot_control.move_flag = 0;
-    }
-}
 
