@@ -110,7 +110,7 @@
 /* Trigger M2006 + C610 (36:1): 1 kHz rotor-rpm PI + unjam + stop-brake pullback */
 #define TRIGGER_TARGET_RPM          4500.0f   /* dial 125 rpm (~16.7 rps for 8-slot) */
 #define TRIGGER_REVERSE_MANUAL_RPM  (-1400.0f)
-#define TRIGGER_RAMP_ACCEL_RPMS     60000.0f  /* 0 -> 3600 rpm in 60 ms */
+#define TRIGGER_RAMP_ACCEL_RPMS     120000.0f /* 0 -> 4500 rpm in 37.5 ms */
 #define TRIGGER_PI_KP               12.0f     /* counts / rpm */
 #define TRIGGER_PI_KI               120.0f    /* counts / (rpm*s) */
 #define TRIGGER_CURRENT_LIMIT       10000.0f  /* full C610 10 A torque */
@@ -125,11 +125,11 @@
 #define TRIGGER_UNJAM_MAX_RETRY     8U
 #define TRIGGER_UNJAM_RECOVER_RPM   500.0f
 
-/* Stop-fire active brake & 35 deg pullback + zero-speed stiff damping */
-#define TRIGGER_BRAKE_TIME_MS       35U
-#define TRIGGER_BRAKE_RPM           (-1800.0f)
-#define TRIGGER_BRAKE_KP            15.0f
-#define TRIGGER_HOLD_DAMP_KP        14.0f
+/* Stop-fire stiff zero-speed brake (no reverse pullback: eliminates 182ms first-shot lag) */
+#define TRIGGER_BRAKE_TIME_MS       15U
+#define TRIGGER_BRAKE_RPM           0.0f
+#define TRIGGER_BRAKE_KP            12.0f
+#define TRIGGER_HOLD_DAMP_KP        12.0f
 #define TRIGGER_HOLD_DEADBAND_RPM   5.0f
 
 #define TRIGGER_BULLET_PID_MAX_OUT  TRIGGER_CURRENT_LIMIT

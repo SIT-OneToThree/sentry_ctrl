@@ -1207,8 +1207,8 @@ static void gimbal_motor_absolute_angle_control(gimbal_motor_t *gimbal_motor)
     {
         return;
     }
-    /* Yaw/Pitch 死区均收紧到 0.004 rad（约 0.23 度），减小跟踪静差与微幅滞后。 */
-    fp32 angle_deadzone = 0.004f;
+    /* Yaw/Pitch 死区收紧至 0.001 rad（约 0.057 度），消除平滑追旋转靶时的死区滞后（原 0.004 rad=0.23°）。 */
+    fp32 angle_deadzone = 0.001f;
     fp32 angle_err = rad_format(gimbal_motor->absolute_angle_set - gimbal_motor->absolute_angle);
     if (fabsf(angle_err) < angle_deadzone)
     {
@@ -1225,7 +1225,9 @@ static void gimbal_motor_absolute_angle_control(gimbal_motor_t *gimbal_motor)
     if (gimbal_motor == &gimbal_control.gimbal_yaw_motor)
     {
         fp32 yaw_acc_ff = fp32_constrain(YAW_ACC_FF_GAIN * gimbal_motor->acc_ff, -YAW_ACC_FF_MAX_OUT, YAW_ACC_FF_MAX_OUT);
-        fp32 yaw_vel_ff = fp32_constrain(YAW_VEL_TORQUE_FF_GAIN * gimbal_motor->vel_ff, -YAW_VEL_TORQUE_FF_MAX, YAW_VEL_TORQUE_FF_MAX);
+        /* 滑环库仑+粘滞摩擦前馈：静止(vel_ff=0)时严格为 0 无抖动，平滑追板(0.22rad/s)立即补偿 ~1100 码静摩擦 */
+        fp32 yaw_coulomb_ff = YAW_COULOMB_FF_MAX * fp32_constrain(gimbal_motor->vel_ff / YAW_COULOMB_FF_VEL, -1.0f, 1.0f);
+        fp32 yaw_vel_ff = fp32_constrain(YAW_VEL_TORQUE_FF_GAIN * gimbal_motor->vel_ff + yaw_coulomb_ff, -YAW_VEL_TORQUE_FF_MAX, YAW_VEL_TORQUE_FF_MAX);
         gimbal_motor->current_set = fp32_constrain(gimbal_motor->current_set + yaw_acc_ff + yaw_vel_ff, -YAW_SPEED_PID_MAX_OUT, YAW_SPEED_PID_MAX_OUT);
     }
     else if (gimbal_motor == &gimbal_control.gimbal_pitch_motor)

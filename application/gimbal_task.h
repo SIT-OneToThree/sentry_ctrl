@@ -34,27 +34,27 @@
 //pitch speed close-loop PID params, max out and max iout
 //pitch ???? PID??????? PID???????????????
 #define PITCH_SPEED_PID_KP        2600.0f  // 适当降低P值，响应更平滑
-#define PITCH_SPEED_PID_KI        20.0f    // 大幅降低积分项KI，减少积分累积导致的抖动
+#define PITCH_SPEED_PID_KI        35.0f    // 适度提高俯仰速度积分，配合 -9000 电压前馈消除静差
 #define PITCH_SPEED_PID_KD        100.0f   // 增加微分项，抑制超调
 #define PITCH_SPEED_PID_MAX_OUT   30000.0f
 #define PITCH_SPEED_PID_MAX_IOUT  6000.0f  // 提高积分裕量，确保俯仰上下双方向均能快速消除静差
-/* Pitch 重力前馈：枪管前重，水平(absolute_angle=0)实测向上保持约 -10575、向下摩擦较小，
- * 取 -9000 配合 ±6000 积分限幅，使抬头与低头静差均能迅速归零。 */
+/* Pitch 重力前馈（GM6020 电压指令码，非反馈力矩电流码）：保持 -9000 确保足够抬头破静摩擦裕量 */
 #define PITCH_GRAVITY_FF          (-9000.0f)
 
 //yaw speed close-loop PID params, max out and max iout
 //yaw ???? PID??????? PID???????????????
 #define YAW_SPEED_PID_KP        7000.0f
-#define YAW_SPEED_PID_KI        12.0f    // 配合 MPC 惯量加速度前馈降积分防换板回扫风up滞后（原35.0）
+#define YAW_SPEED_PID_KI        18.0f    // 取 v37(12欠补) 与 v38(22轻度过补) 折中，平顺消静差且无回弹超调
 #define YAW_SPEED_PID_KD        200.0f
 #define YAW_SPEED_PID_MAX_OUT   30000.0f
-/* 惯量加速度前馈 + 滑环阻尼力矩前馈（单位：GM6020 指令码）：
- * 实机 12-30 联调：460.0 (0.70x J_yaw) 已验证极性完全正确、速度相关性 0.901，但换板回扫峰值
- * 达计划值的 78% (-1.25 vs -1.60 rad/s)；提至 580.0 (0.89x J_yaw) 并叠加滑环粘滞阻尼前馈
- * 550.0 码/(rad/s) (≈0.044 N*m*s/rad)，消除换板谷底 ~1° 欠冲。 */
+/* 惯量加速度前馈 + 滑环粘滞/库仑阻尼力矩前馈（单位：GM6020 电压指令码）：
+ * v37(550+0) 欠补 -0.55°，v38(1600+750) 过补 +0.40° 导致回弹偏冲、发弹变少；
+ * 取正中值 1050 粘滞 + 400 库仑前馈（vel_ff=0 严格为 0），压平回弹至 0° 并恢复高频连射。 */
 #define YAW_ACC_FF_GAIN         580.0f
 #define YAW_ACC_FF_MAX_OUT      16000.0f
-#define YAW_VEL_TORQUE_FF_GAIN  550.0f
+#define YAW_VEL_TORQUE_FF_GAIN  1050.0f
+#define YAW_COULOMB_FF_MAX      400.0f
+#define YAW_COULOMB_FF_VEL      0.15f
 #define YAW_VEL_TORQUE_FF_MAX   4000.0f
 #define PITCH_ACC_FF_GAIN       22.0f
 #define PITCH_ACC_FF_MAX_OUT    2500.0f
@@ -74,7 +74,7 @@
 
 //yaw gyro angle close-loop PID params, max out and max iout
 //yaw ???? ?????????????? PID??????? PID???????????????
-#define YAW_GYRO_ABSOLUTE_PID_KP        11.0f // 配合加强后的速度内环，兼顾快速回扫与低滞后
+#define YAW_GYRO_ABSOLUTE_PID_KP        12.2f // 折中刚度(v37=11.0, v38=13.5)，消除切板回弹过冲同时保低滞后
 #define YAW_GYRO_ABSOLUTE_PID_KI        0.f
 #define YAW_GYRO_ABSOLUTE_PID_KD        0.30f // 适度外环速度阻尼，抑制阶跃超调与高频抖动
 #define YAW_GYRO_ABSOLUTE_PID_MAX_OUT   12.0f
