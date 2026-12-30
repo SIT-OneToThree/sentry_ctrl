@@ -220,5 +220,6 @@ typedef struct
 //�����������̨ʹ��ͬһ��can��id��Ҳ�����������̨������ִ��?
 extern void shoot_init(void);
 extern int16_t shoot_control_loop(void);
+extern const shoot_control_t *get_shoot_control_point(void);
 
 #endif

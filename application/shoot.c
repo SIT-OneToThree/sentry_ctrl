@@ -67,6 +67,11 @@ static fp32 shoot_pi_step(fp32 err, fp32 kp, fp32 ki, fp32 dt, fp32 ff, fp32 max
 
 shoot_control_t shoot_control;
 
+const shoot_control_t *get_shoot_control_point(void)
+{
+    return &shoot_control;
+}
+
 static fp32 shoot_pi_step(fp32 err, fp32 kp, fp32 ki, fp32 dt, fp32 ff, fp32 max_out, fp32 *iout)
 {
     fp32 p_out = kp * err;

@@ -15,12 +15,14 @@
 #include "chassis_task.h"
 #include "detect_task.h"
 #include "gimbal_task.h"
+#include "shoot.h"
 
 #define ROBOT_COMM_SOF                  0x5AU
 #define ROBOT_COMM_CMD_ID               0x01U
 #define ROBOT_COMM_IMU_ID               0x02U
 #define ROBOT_COMM_ROBOT_INFO_ID        0x03U
 #define ROBOT_COMM_JOINT_STATE_ID       0x0CU
+#define ROBOT_COMM_SHOOT_TELEMETRY_ID   0x0DU
 #define ROBOT_COMM_ROBOT_MOTION_ID      0x08U
 #define ROBOT_COMM_DEBUG_ID             0x01U   /* driver debug packet ID (host receives) */
 
@@ -37,6 +39,7 @@
 #define ROBOT_COMM_GIMBAL_STATE_TELEMETRY_MS 10U
 #define ROBOT_COMM_WHEEL_DEBUG_TELEMETRY 1U
 #define ROBOT_COMM_WHEEL_DEBUG_MS         50U
+#define ROBOT_COMM_SHOOT_TELEMETRY_MS     20U
 #define ROBOT_COMM_DEBUG_PACKAGE_NUM      10U
 #define ROBOT_COMM_DEBUG_PACKAGE_NAME_LEN 10U
 #define ROBOT_COMM_TEXT_BUFFER_SIZE     320U
@@ -117,6 +120,33 @@ typedef struct
 
 typedef struct
 {
+    robot_comm_header_t header;
+    uint32_t timestamp;
+
+    struct
+    {
+        int16_t fric1_rpm;
+        int16_t fric2_rpm;
+        int16_t trig_rpm;
+        int16_t yaw_current;
+        int16_t pitch_current;
+        int16_t fric1_current;
+        int16_t fric2_current;
+        int16_t trig_current;
+        uint8_t fric1_temp;
+        uint8_t fric2_temp;
+        uint8_t yaw_temp;
+        uint8_t pitch_temp;
+        uint16_t esc_online_mask;
+        uint8_t shoot_mode;
+        uint8_t shoot_flags;
+    } data;
+
+    uint16_t checksum;
+} robot_comm_shoot_telemetry_packet_t;
+
+typedef struct
+{
     char name[ROBOT_COMM_DEBUG_PACKAGE_NAME_LEN];
     uint8_t type;
     float data;
@@ -189,6 +219,7 @@ ROBOT_COMM_STATIC_ASSERT(robot_comm_imu_size_check, sizeof(robot_comm_imu_packet
 ROBOT_COMM_STATIC_ASSERT(robot_comm_info_size_check, sizeof(robot_comm_robot_info_packet_t) == 13U);
 ROBOT_COMM_STATIC_ASSERT(robot_comm_motion_size_check, sizeof(robot_comm_motion_packet_t) == 22U);
 ROBOT_COMM_STATIC_ASSERT(robot_comm_joint_size_check, sizeof(robot_comm_joint_packet_t) == 26U);
+ROBOT_COMM_STATIC_ASSERT(robot_comm_shoot_telemetry_size_check, sizeof(robot_comm_shoot_telemetry_packet_t) == 34U);
 ROBOT_COMM_STATIC_ASSERT(robot_comm_debug_size_check, sizeof(robot_comm_debug_packet_t) == 160U);
 ROBOT_COMM_STATIC_ASSERT(robot_comm_cmd_size_check, sizeof(robot_comm_robot_cmd_packet_t) == 49U);
 ROBOT_COMM_STATIC_ASSERT(robot_comm_gimbal_state_size_check, sizeof(robot_comm_gimbal_state_packet_t) == 43U);
@@ -222,6 +253,8 @@ static robot_comm_imu_packet_t imu_packet __ALIGNED(4);
 static robot_comm_robot_info_packet_t robot_info_packet __ALIGNED(4);
 static robot_comm_motion_packet_t motion_packet __ALIGNED(4);
 static robot_comm_joint_packet_t joint_packet __ALIGNED(4);
+static robot_comm_shoot_telemetry_packet_t shoot_telemetry_packet __ALIGNED(4);
+static uint32_t last_shoot_telemetry_tick;
 #if ROBOT_COMM_WHEEL_DEBUG_TELEMETRY
 static robot_comm_debug_packet_t debug_packet __ALIGNED(4);
 static uint32_t last_wheel_debug_tick;
@@ -263,6 +296,8 @@ static void send_imu(void);
 static void send_robot_info(void);
 static void send_motion(void);
 static void send_joint_state(void);
+static void send_shoot_telemetry(void);
+static uint8_t motor_esc_is_online(uint8_t toe);
 #if ROBOT_COMM_WHEEL_DEBUG_TELEMETRY
 static void send_wheel_debug(void);
 #endif
@@ -313,6 +348,8 @@ void robot_comm_init(void)
     memset(&robot_info_packet, 0, sizeof(robot_info_packet));
     memset(&motion_packet, 0, sizeof(motion_packet));
     memset(&joint_packet, 0, sizeof(joint_packet));
+    memset(&shoot_telemetry_packet, 0, sizeof(shoot_telemetry_packet));
+    last_shoot_telemetry_tick = HAL_GetTick();
 #if ROBOT_COMM_WHEEL_DEBUG_TELEMETRY
     memset(&debug_packet, 0, sizeof(debug_packet));
     memcpy(debug_packet.packages[0].name, "wh0_rpm", 7U);
@@ -342,6 +379,8 @@ void robot_comm_init(void)
                    sizeof(motion_packet));
     prepare_header(&joint_packet.header, ROBOT_COMM_JOINT_STATE_ID,
                    sizeof(joint_packet));
+    prepare_header(&shoot_telemetry_packet.header, ROBOT_COMM_SHOOT_TELEMETRY_ID,
+                   sizeof(shoot_telemetry_packet));
 }
 
 void robot_comm_usb_rx(const uint8_t *data, uint32_t len)
@@ -422,8 +461,15 @@ void robot_comm_update(void)
         }
         telemetry_index = (uint8_t)((telemetry_index + 1U) & 0x03U);
     }
+    if ((uint32_t)(now - last_shoot_telemetry_tick) >= ROBOT_COMM_SHOOT_TELEMETRY_MS &&
+        now != last_telemetry_tick)
+    {
+        last_shoot_telemetry_tick = now;
+        send_shoot_telemetry();
+    }
 #if ROBOT_COMM_WHEEL_DEBUG_TELEMETRY
-    if ((uint32_t)(now - last_wheel_debug_tick) >= ROBOT_COMM_WHEEL_DEBUG_MS)
+    if ((uint32_t)(now - last_wheel_debug_tick) >= ROBOT_COMM_WHEEL_DEBUG_MS &&
+        now != last_telemetry_tick && now != last_shoot_telemetry_tick)
     {
         last_wheel_debug_tick = now;
         send_wheel_debug();
@@ -1044,30 +1090,72 @@ static void send_imu(void)
     send_packet(&imu_packet, sizeof(imu_packet));
 }
 
+static uint8_t motor_esc_is_online(uint8_t toe)
+{
+    const error_t *err_list = get_error_list_point();
+    uint32_t now_tick = xTaskGetTickCount();
+    uint32_t elapsed;
+    uint32_t ahead;
+
+    if (err_list == NULL || toe >= ERROR_LIST_LENGHT)
+    {
+        return 0U;
+    }
+    if (toe_is_error(toe))
+    {
+        return 0U;
+    }
+    elapsed = (uint32_t)(now_tick - err_list[toe].new_time);
+    ahead = (uint32_t)(err_list[toe].new_time - now_tick);
+    return (uint8_t)((elapsed <= 50U) || (ahead <= 2U));
+}
+
 static void send_robot_info(void)
 {
+    const shoot_control_t *shoot = get_shoot_control_point();
     uint16_t type = 0U;
     uint8_t state = 0U;
+    uint8_t yaw_ok = motor_esc_is_online(YAW_GIMBAL_MOTOR_TOE);
+    uint8_t pitch_ok = motor_esc_is_online(PITCH_GIMBAL_MOTOR_TOE);
 
     type |= (uint16_t)1U;       /* mecanum chassis */
     type |= (uint16_t)(1U << 3);
     type |= (uint16_t)(1U << 6);
 
-    if (!toe_is_error(CHASSIS_MOTOR1_TOE) &&
-        !toe_is_error(CHASSIS_MOTOR2_TOE) &&
-        !toe_is_error(CHASSIS_MOTOR3_TOE) &&
-        !toe_is_error(CHASSIS_MOTOR4_TOE))
+    if (motor_esc_is_online(CHASSIS_MOTOR1_TOE) &&
+        motor_esc_is_online(CHASSIS_MOTOR2_TOE) &&
+        motor_esc_is_online(CHASSIS_MOTOR3_TOE) &&
+        motor_esc_is_online(CHASSIS_MOTOR4_TOE))
     {
         state |= 0x01U;
     }
-    if (!toe_is_error(YAW_GIMBAL_MOTOR_TOE) &&
-        !toe_is_error(PITCH_GIMBAL_MOTOR_TOE))
+    if (yaw_ok && pitch_ok)
     {
         state |= 0x02U;
     }
-    if (!toe_is_error(TRIGGER_MOTOR_TOE))
+    if (motor_esc_is_online(TRIGGER_MOTOR_TOE))
     {
         state |= 0x04U;
+    }
+    if (motor_esc_is_online(FRIC_MOTOR1_TOE))
+    {
+        state |= 0x08U;
+    }
+    if (motor_esc_is_online(FRIC_MOTOR2_TOE))
+    {
+        state |= 0x10U;
+    }
+    if (shoot != NULL && shoot->fric_ready)
+    {
+        state |= 0x20U;
+    }
+    if (yaw_ok)
+    {
+        state |= 0x40U;
+    }
+    if (pitch_ok)
+    {
+        state |= 0x80U;
     }
 
     robot_info_packet.timestamp = HAL_GetTick();
@@ -1098,6 +1186,55 @@ static void send_joint_state(void)
     joint_packet.data.pitch_set = pitch->relative_angle_set;
     joint_packet.data.yaw_set = yaw->relative_angle_set;
     send_packet(&joint_packet, sizeof(joint_packet));
+}
+
+static void send_shoot_telemetry(void)
+{
+    const motor_measure_t *fric1 = get_friction_motor_measure_point(0U);
+    const motor_measure_t *fric2 = get_friction_motor_measure_point(1U);
+    const motor_measure_t *trig = get_trigger_motor_measure_point();
+    const motor_measure_t *yaw = get_yaw_gimbal_motor_measure_point();
+    const motor_measure_t *pitch = get_pitch_gimbal_motor_measure_point();
+    const shoot_control_t *shoot = get_shoot_control_point();
+    uint16_t esc_mask = 0U;
+    uint8_t flags = 0U;
+
+    if (motor_esc_is_online(CHASSIS_MOTOR1_TOE)) esc_mask |= (uint16_t)(1U << 0);
+    if (motor_esc_is_online(CHASSIS_MOTOR2_TOE)) esc_mask |= (uint16_t)(1U << 1);
+    if (motor_esc_is_online(CHASSIS_MOTOR3_TOE)) esc_mask |= (uint16_t)(1U << 2);
+    if (motor_esc_is_online(CHASSIS_MOTOR4_TOE)) esc_mask |= (uint16_t)(1U << 3);
+    if (motor_esc_is_online(YAW_GIMBAL_MOTOR_TOE)) esc_mask |= (uint16_t)(1U << 4);
+    if (motor_esc_is_online(PITCH_GIMBAL_MOTOR_TOE)) esc_mask |= (uint16_t)(1U << 5);
+    if (motor_esc_is_online(TRIGGER_MOTOR_TOE)) esc_mask |= (uint16_t)(1U << 6);
+    if (motor_esc_is_online(FRIC_MOTOR1_TOE)) esc_mask |= (uint16_t)(1U << 7);
+    if (motor_esc_is_online(FRIC_MOTOR2_TOE)) esc_mask |= (uint16_t)(1U << 8);
+
+    if (shoot != NULL)
+    {
+        if (shoot->fric_ready) flags |= 0x01U;
+        if (shoot->fric_fault) flags |= 0x02U;
+        if (shoot->trigger_jam_locked) flags |= 0x04U;
+    }
+    if (!toe_is_error(DBUS_TOE)) flags |= 0x08U;
+    if (!toe_is_error(REFEREE_TOE)) flags |= 0x10U;
+
+    shoot_telemetry_packet.timestamp = HAL_GetTick();
+    shoot_telemetry_packet.data.fric1_rpm = (fric1 != NULL) ? fric1->speed_rpm : 0;
+    shoot_telemetry_packet.data.fric2_rpm = (fric2 != NULL) ? fric2->speed_rpm : 0;
+    shoot_telemetry_packet.data.trig_rpm = (trig != NULL) ? trig->speed_rpm : 0;
+    shoot_telemetry_packet.data.yaw_current = (yaw != NULL) ? yaw->given_current : 0;
+    shoot_telemetry_packet.data.pitch_current = (pitch != NULL) ? pitch->given_current : 0;
+    shoot_telemetry_packet.data.fric1_current = (fric1 != NULL) ? fric1->given_current : 0;
+    shoot_telemetry_packet.data.fric2_current = (fric2 != NULL) ? fric2->given_current : 0;
+    shoot_telemetry_packet.data.trig_current = (trig != NULL) ? trig->given_current : 0;
+    shoot_telemetry_packet.data.fric1_temp = (fric1 != NULL) ? fric1->temperate : 0U;
+    shoot_telemetry_packet.data.fric2_temp = (fric2 != NULL) ? fric2->temperate : 0U;
+    shoot_telemetry_packet.data.yaw_temp = (yaw != NULL) ? yaw->temperate : 0U;
+    shoot_telemetry_packet.data.pitch_temp = (pitch != NULL) ? pitch->temperate : 0U;
+    shoot_telemetry_packet.data.esc_online_mask = esc_mask;
+    shoot_telemetry_packet.data.shoot_mode = (shoot != NULL) ? (uint8_t)shoot->shoot_mode : 0U;
+    shoot_telemetry_packet.data.shoot_flags = flags;
+    send_packet(&shoot_telemetry_packet, sizeof(shoot_telemetry_packet));
 }
 
 #if ROBOT_COMM_WHEEL_DEBUG_TELEMETRY
