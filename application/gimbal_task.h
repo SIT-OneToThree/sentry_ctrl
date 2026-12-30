@@ -48,11 +48,14 @@
 #define YAW_SPEED_PID_KI        12.0f    // 配合 MPC 惯量加速度前馈降积分防换板回扫风up滞后（原35.0）
 #define YAW_SPEED_PID_KD        200.0f
 #define YAW_SPEED_PID_MAX_OUT   30000.0f
-/* 惯量加速度前馈（单位：GM6020 指令码 / (rad/s^2)）：
- * 辨识 J_yaw=0.0523 kg*m^2，30000码≈2.4N*m -> 理论满前馈 653.8 码/(rad/s^2)；
- * 保守取 0.70x = 460.0 并限幅 ±14000 码，兼顾 ±25% 惯量偏差鲁棒性与手动零影响。 */
-#define YAW_ACC_FF_GAIN         460.0f
-#define YAW_ACC_FF_MAX_OUT      14000.0f
+/* 惯量加速度前馈 + 滑环阻尼力矩前馈（单位：GM6020 指令码）：
+ * 实机 12-30 联调：460.0 (0.70x J_yaw) 已验证极性完全正确、速度相关性 0.901，但换板回扫峰值
+ * 达计划值的 78% (-1.25 vs -1.60 rad/s)；提至 580.0 (0.89x J_yaw) 并叠加滑环粘滞阻尼前馈
+ * 550.0 码/(rad/s) (≈0.044 N*m*s/rad)，消除换板谷底 ~1° 欠冲。 */
+#define YAW_ACC_FF_GAIN         580.0f
+#define YAW_ACC_FF_MAX_OUT      16000.0f
+#define YAW_VEL_TORQUE_FF_GAIN  550.0f
+#define YAW_VEL_TORQUE_FF_MAX   4000.0f
 #define PITCH_ACC_FF_GAIN       22.0f
 #define PITCH_ACC_FF_MAX_OUT    2500.0f
 /* GM6020 voltage mode: spinning at 8 rad/s needs ~7.2k counts of back-EMF

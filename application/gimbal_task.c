@@ -1225,7 +1225,8 @@ static void gimbal_motor_absolute_angle_control(gimbal_motor_t *gimbal_motor)
     if (gimbal_motor == &gimbal_control.gimbal_yaw_motor)
     {
         fp32 yaw_acc_ff = fp32_constrain(YAW_ACC_FF_GAIN * gimbal_motor->acc_ff, -YAW_ACC_FF_MAX_OUT, YAW_ACC_FF_MAX_OUT);
-        gimbal_motor->current_set = fp32_constrain(gimbal_motor->current_set + yaw_acc_ff, -YAW_SPEED_PID_MAX_OUT, YAW_SPEED_PID_MAX_OUT);
+        fp32 yaw_vel_ff = fp32_constrain(YAW_VEL_TORQUE_FF_GAIN * gimbal_motor->vel_ff, -YAW_VEL_TORQUE_FF_MAX, YAW_VEL_TORQUE_FF_MAX);
+        gimbal_motor->current_set = fp32_constrain(gimbal_motor->current_set + yaw_acc_ff + yaw_vel_ff, -YAW_SPEED_PID_MAX_OUT, YAW_SPEED_PID_MAX_OUT);
     }
     else if (gimbal_motor == &gimbal_control.gimbal_pitch_motor)
     {
