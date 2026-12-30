@@ -948,11 +948,15 @@ static void parse_command(const uint8_t *frame, uint16_t size)
         latest_gimbal_cmd.yaw = command.data.gimbal.yaw;
         latest_gimbal_cmd.yaw_vel =
             command_value_valid(command.data.chassis.yaw, 10.0f) ? command.data.chassis.yaw : 0.0f;
-        latest_gimbal_cmd.yaw_acc = 0.0f;
+        /* 复用自瞄未使用的 chassis.roll / chassis.leg_lenth 传递 MPC 加速度前馈 (rad/s^2)，
+         * 旧版上位机发送 0.0f 时自动归零，保持 49 字节 0x5A 协议向后兼容。 */
+        latest_gimbal_cmd.yaw_acc =
+            command_value_valid(command.data.chassis.roll, 60.0f) ? command.data.chassis.roll : 0.0f;
         latest_gimbal_cmd.pitch = command.data.gimbal.pitch;
         latest_gimbal_cmd.pitch_vel =
             command_value_valid(command.data.chassis.pitch, 10.0f) ? command.data.chassis.pitch : 0.0f;
-        latest_gimbal_cmd.pitch_acc = 0.0f;
+        latest_gimbal_cmd.pitch_acc =
+            command_value_valid(command.data.chassis.leg_lenth, 80.0f) ? command.data.chassis.leg_lenth : 0.0f;
         latest_gimbal_cmd.fire = (uint8_t)(command.data.shoot.fire ? 1U : 0U);
         latest_gimbal_cmd.fric_on = (uint8_t)(command.data.shoot.fric_on ? 1U : 0U);
         latest_shoot_cmd.fire = latest_gimbal_cmd.fire;

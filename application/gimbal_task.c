@@ -470,7 +470,9 @@ void gimbal_task(void const *pvParameters)
             gimbal_control.gimbal_pitch_motor.absolute_angle_set =
                 auto_spin_hold_pitch_set;
             gimbal_control.gimbal_yaw_motor.vel_ff = 0.0f;
+            gimbal_control.gimbal_yaw_motor.acc_ff = 0.0f;
             gimbal_control.gimbal_pitch_motor.vel_ff = 0.0f;
+            gimbal_control.gimbal_pitch_motor.acc_ff = 0.0f;
             usb_gimbal_set_valid = 0;
         }
         else if (usb_gimbal_active)
@@ -499,19 +501,25 @@ void gimbal_task(void const *pvParameters)
                 gimbal_control.gimbal_yaw_motor.absolute_angle_set = usb_gimbal_yaw_set;
                 gimbal_control.gimbal_yaw_motor.vel_ff =
                     fp32_constrain(gimbal_cmd.yaw_vel, -10.0f, 10.0f);
+                gimbal_control.gimbal_yaw_motor.acc_ff =
+                    fp32_constrain(gimbal_cmd.yaw_acc, -40.0f, 40.0f);
 
                 float pitch_err = gimbal_cmd.pitch - usb_gimbal_pitch_set;
                 usb_gimbal_pitch_set += fp32_constrain(pitch_err, -max_step, max_step);
                 gimbal_control.gimbal_pitch_motor.absolute_angle_set = usb_gimbal_pitch_set;
                 gimbal_control.gimbal_pitch_motor.vel_ff =
                     fp32_constrain(gimbal_cmd.pitch_vel, -10.0f, 10.0f);
+                gimbal_control.gimbal_pitch_motor.acc_ff =
+                    fp32_constrain(gimbal_cmd.pitch_acc, -60.0f, 60.0f);
             }
         }
         else
         {
             usb_gimbal_set_valid = 0;
             gimbal_control.gimbal_yaw_motor.vel_ff = 0.0f;
+            gimbal_control.gimbal_yaw_motor.acc_ff = 0.0f;
             gimbal_control.gimbal_pitch_motor.vel_ff = 0.0f;
+            gimbal_control.gimbal_pitch_motor.acc_ff = 0.0f;
             gimbal_set_control(&gimbal_control);             //?????????????
         }
         gimbal_control_loop(&gimbal_control);                //???????PID????
@@ -1206,15 +1214,23 @@ static void gimbal_motor_absolute_angle_control(gimbal_motor_t *gimbal_motor)
     {
         angle_err = 0.0f;
     }
-    /* 外环速度前馈：保持 -kd*motor_gyro 物理阻尼不变，直接在速度设定上叠加 1:1 速度前馈，
-     * 既大幅降低匀速跟板与正弦滞后，又避免 (1+kd) 倍前馈在 1~2Hz 引发增益过冲。 */
-    fp32 gyro_cmd = gimbal_PID_calc_deadzone(&gimbal_motor->gimbal_motor_absolute_angle_pid, gimbal_motor->absolute_angle, gimbal_motor->absolute_angle_set, gimbal_motor->motor_gyro, angle_err)
+    /* 外环速度误差阻尼 + 1:1 速度前馈：
+     * 手动模式 (vel_ff=0) 完全等价于原 -kd*motor_gyro；自瞄跟踪时阻尼只抑制速度跟踪误差
+     * (motor_gyro - vel_ff)，不再拖慢规划斜坡，配合内环惯量加速度前馈大幅降低切板滞后。 */
+    fp32 damp_gyro = gimbal_motor->motor_gyro - GIMBAL_VEL_FF_GAIN * gimbal_motor->vel_ff;
+    fp32 gyro_cmd = gimbal_PID_calc_deadzone(&gimbal_motor->gimbal_motor_absolute_angle_pid, gimbal_motor->absolute_angle, gimbal_motor->absolute_angle_set, damp_gyro, angle_err)
                     + GIMBAL_VEL_FF_GAIN * gimbal_motor->vel_ff;
     gimbal_motor->motor_gyro_set = fp32_constrain(gyro_cmd, -gimbal_motor->gimbal_motor_absolute_angle_pid.max_out, gimbal_motor->gimbal_motor_absolute_angle_pid.max_out);
     gimbal_motor->current_set = PID_calc(&gimbal_motor->gimbal_motor_gyro_pid, gimbal_motor->motor_gyro, gimbal_motor->motor_gyro_set);
-    if (gimbal_motor == &gimbal_control.gimbal_pitch_motor)
+    if (gimbal_motor == &gimbal_control.gimbal_yaw_motor)
     {
-        gimbal_motor->current_set += PITCH_GRAVITY_FF * arm_cos_f32(gimbal_motor->absolute_angle);
+        fp32 yaw_acc_ff = fp32_constrain(YAW_ACC_FF_GAIN * gimbal_motor->acc_ff, -YAW_ACC_FF_MAX_OUT, YAW_ACC_FF_MAX_OUT);
+        gimbal_motor->current_set = fp32_constrain(gimbal_motor->current_set + yaw_acc_ff, -YAW_SPEED_PID_MAX_OUT, YAW_SPEED_PID_MAX_OUT);
+    }
+    else if (gimbal_motor == &gimbal_control.gimbal_pitch_motor)
+    {
+        fp32 pitch_acc_ff = fp32_constrain(PITCH_ACC_FF_GAIN * gimbal_motor->acc_ff, -PITCH_ACC_FF_MAX_OUT, PITCH_ACC_FF_MAX_OUT);
+        gimbal_motor->current_set += PITCH_GRAVITY_FF * arm_cos_f32(gimbal_motor->absolute_angle) + pitch_acc_ff;
         gimbal_motor->current_set = fp32_constrain(gimbal_motor->current_set, -PITCH_SPEED_PID_MAX_OUT, PITCH_SPEED_PID_MAX_OUT);
     }
     //??????

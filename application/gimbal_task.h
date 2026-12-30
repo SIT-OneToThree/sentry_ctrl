@@ -45,9 +45,16 @@
 //yaw speed close-loop PID params, max out and max iout
 //yaw ???? PID??????? PID???????????????
 #define YAW_SPEED_PID_KP        7000.0f
-#define YAW_SPEED_PID_KI        35.0f
+#define YAW_SPEED_PID_KI        12.0f    // 配合 MPC 惯量加速度前馈降积分防换板回扫风up滞后（原35.0）
 #define YAW_SPEED_PID_KD        200.0f
 #define YAW_SPEED_PID_MAX_OUT   30000.0f
+/* 惯量加速度前馈（单位：GM6020 指令码 / (rad/s^2)）：
+ * 辨识 J_yaw=0.0523 kg*m^2，30000码≈2.4N*m -> 理论满前馈 653.8 码/(rad/s^2)；
+ * 保守取 0.70x = 460.0 并限幅 ±14000 码，兼顾 ±25% 惯量偏差鲁棒性与手动零影响。 */
+#define YAW_ACC_FF_GAIN         460.0f
+#define YAW_ACC_FF_MAX_OUT      14000.0f
+#define PITCH_ACC_FF_GAIN       22.0f
+#define PITCH_ACC_FF_MAX_OUT    2500.0f
 /* GM6020 voltage mode: spinning at 8 rad/s needs ~7.2k counts of back-EMF
  * compensation; the old 5000 integral clamp forced an ~8.8 deg steady
  * offset into the outer angle loop. Keep margin above the 8 rad/s need. */
@@ -215,6 +222,7 @@ typedef struct
     fp32 motor_gyro;         //rad/s
     fp32 motor_gyro_set;
     fp32 vel_ff;             //rad/s, 上位机规划速度前馈
+    fp32 acc_ff;             //rad/s^2, 上位机规划加速度前馈
     fp32 motor_speed;
     fp32 raw_cmd_current;
     fp32 current_set;
