@@ -125,9 +125,9 @@
 #define TRIGGER_UNJAM_MAX_RETRY     8U
 #define TRIGGER_UNJAM_RECOVER_RPM   500.0f
 
-/* Stop-fire stiff zero-speed brake (no reverse pullback: eliminates 182ms first-shot lag) */
-#define TRIGGER_BRAKE_TIME_MS       15U
-#define TRIGGER_BRAKE_RPM           0.0f
+/* Stop-fire micro-pullback (-350rpm/22ms = -1.3deg dial relief: stops 200-305ms chute creep without lag) */
+#define TRIGGER_BRAKE_TIME_MS       22U
+#define TRIGGER_BRAKE_RPM           (-350.0f)
 #define TRIGGER_BRAKE_KP            12.0f
 #define TRIGGER_HOLD_DAMP_KP        12.0f
 #define TRIGGER_HOLD_DEADBAND_RPM   5.0f

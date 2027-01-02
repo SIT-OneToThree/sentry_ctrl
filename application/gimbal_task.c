@@ -1233,7 +1233,16 @@ static void gimbal_motor_absolute_angle_control(gimbal_motor_t *gimbal_motor)
     else if (gimbal_motor == &gimbal_control.gimbal_pitch_motor)
     {
         fp32 pitch_acc_ff = fp32_constrain(PITCH_ACC_FF_GAIN * gimbal_motor->acc_ff, -PITCH_ACC_FF_MAX_OUT, PITCH_ACC_FF_MAX_OUT);
-        gimbal_motor->current_set += PITCH_GRAVITY_FF * arm_cos_f32(gimbal_motor->absolute_angle) + pitch_acc_ff;
+        /* 俯仰死区库仑前馈：由无陀螺噪声的纯指令速度 (kp*err + vel_ff) 驱动，死区内严格为 0 */
+        fp32 pitch_cmd_clean = gimbal_motor->gimbal_motor_absolute_angle_pid.kp * angle_err
+                               + GIMBAL_VEL_FF_GAIN * gimbal_motor->vel_ff;
+        fp32 pitch_coul_ff = 0.0f;
+        if (fabsf(pitch_cmd_clean) > PITCH_COULOMB_FF_DB)
+        {
+            fp32 mag = fp32_constrain((fabsf(pitch_cmd_clean) - PITCH_COULOMB_FF_DB) / PITCH_COULOMB_FF_VEL, 0.0f, 1.0f);
+            pitch_coul_ff = (pitch_cmd_clean > 0.0f) ? (PITCH_COULOMB_FF_MAX * mag) : (-PITCH_COULOMB_FF_MAX * mag);
+        }
+        gimbal_motor->current_set += PITCH_GRAVITY_FF * arm_cos_f32(gimbal_motor->absolute_angle) + pitch_acc_ff + pitch_coul_ff;
         gimbal_motor->current_set = fp32_constrain(gimbal_motor->current_set, -PITCH_SPEED_PID_MAX_OUT, PITCH_SPEED_PID_MAX_OUT);
     }
     //??????
